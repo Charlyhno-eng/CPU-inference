@@ -1,0 +1,337 @@
+<!doctype html>
+<html lang="en">
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>CPU inference</title>
+    <link rel="icon" href="/logo.svg" />
+    <style>
+        * {
+            box-sizing: border-box;
+        }
+        :root {
+            color-scheme: dark;
+            --edge: #ffffff1a;
+            --ice: #83f4ed;
+            --muted: #a2adc2;
+        }
+        body {
+            margin: 0;
+            background: #090c13;
+            color: #eff4ff;
+            font:
+                15px/1.6 system-ui,
+                sans-serif;
+            display: flex;
+            flex-direction: column;
+            height: 100dvh;
+        }
+        body.empty {
+            background: radial-gradient(ellipse at 50% 44%, #132239 0%, transparent 54%), #080b12;
+        }
+        header,
+        nav,
+        form,
+        .tools,
+        .brand,
+        .pick {
+            display: flex;
+            align-items: center;
+        }
+        header {
+            padding: 18px 3%;
+            justify-content: space-between;
+            border-bottom: 1px solid var(--edge);
+            gap: 10px;
+        }
+        .brand {
+            font-size: 17px;
+            font-weight: 600;
+            letter-spacing: -0.6px;
+            gap: 10px;
+        }
+        nav,
+        .tools {
+            gap: 6px;
+        }
+        button,
+        select {
+            cursor: pointer;
+            background: transparent;
+            color: var(--muted);
+            border: 0;
+            font: inherit;
+            border-radius: 12px;
+        }
+        button {
+            display: inline-flex;
+            justify-content: center;
+            align-items: center;
+            height: 38px;
+            min-width: 38px;
+            gap: 7px;
+            font-size: 14px;
+        }
+        button:hover,
+        select:hover {
+            background: #ffffff0c;
+            color: white;
+        }
+        :disabled {
+            opacity: 0.5;
+            cursor: default;
+        }
+        svg {
+            width: 19px;
+            height: 19px;
+            fill: none;
+            stroke: currentColor;
+            stroke-width: 1.75;
+            stroke-linecap: round;
+            stroke-linejoin: round;
+        }
+        #fresh,
+        .pick {
+            border: 1px solid var(--edge);
+            background: #ffffff06;
+        }
+        #fresh {
+            padding: 0 13px;
+            color: #e3eaf9;
+        }
+        main {
+            overflow: auto;
+            flex: 1;
+        }
+        .empty main {
+            display: grid;
+            align-content: end;
+            overflow: visible;
+        }
+        #intro {
+            text-align: center;
+            position: relative;
+            padding-bottom: 30px;
+        }
+        canvas {
+            position: absolute;
+            bottom: 0;
+            left: 0;
+            width: 100%;
+            height: min(48vh, 420px);
+            pointer-events: none;
+            z-index: -1;
+        }
+        #intro img {
+            filter: drop-shadow(0 0 24px #64e6ff80);
+        }
+        h1 {
+            font-size: clamp(29px, 4vw, 47px);
+            letter-spacing: -0.055em;
+            font-weight: 500;
+            line-height: 1.2;
+            margin: 16px 0 0;
+        }
+        #chat,
+        footer {
+            width: min(780px, 94%);
+            margin: 0 auto;
+            overflow-wrap: anywhere;
+        }
+        #chat:not(:empty) {
+            padding: 35px 0;
+        }
+        .question,
+        .answer {
+            white-space: pre-wrap;
+        }
+        .question {
+            margin: 30px 0 28px auto;
+            width: fit-content;
+            max-width: 85%;
+            background: #1b263b;
+            border-radius: 20px 20px 4px 20px;
+            padding: 12px 19px;
+        }
+        strong {
+            color: var(--ice);
+            font-size: 13px;
+        }
+        .answer {
+            margin: 8px 0 14px;
+            font-size: 16px;
+        }
+        small {
+            display: block;
+            color: var(--muted);
+            font: 12px/1.9 monospace;
+        }
+        footer {
+            padding-bottom: 22px;
+        }
+        .empty footer {
+            flex: 1;
+        }
+        form {
+            flex-direction: column;
+            align-items: stretch;
+            border: 1px solid #35435c;
+            background: linear-gradient(125deg, #171f2d, #10141f);
+            border-radius: 25px;
+            padding: 12px;
+            box-shadow:
+                0 20px 55px #0004,
+                inset 0 1px #ffffff08;
+        }
+        form:focus-within {
+            border-color: #548597;
+            box-shadow: 0 12px 65px #29d9ff0a;
+        }
+        textarea {
+            background: none;
+            resize: none;
+            border: none;
+            outline: none;
+            padding: 9px 10px 18px;
+            font: 16px/1.5 system-ui;
+            min-height: 65px;
+            max-height: 30vh;
+            color: inherit;
+        }
+        textarea::placeholder {
+            color: #929eb3;
+        }
+        .pick {
+            border-radius: 13px;
+            min-width: 0;
+            max-width: 65%;
+            padding-left: 12px;
+        }
+        .pick:before {
+            content: '';
+            width: 6px;
+            height: 6px;
+            flex: none;
+            background: var(--ice);
+            box-shadow: 0 0 10px #60fff9;
+            border-radius: 100%;
+        }
+        select {
+            min-width: 0;
+            max-width: 100%;
+            text-overflow: ellipsis;
+            padding: 9px;
+            font-size: 13px;
+            color: #e4ebfa;
+        }
+        option,
+        optgroup {
+            background: #171f2d;
+        }
+        #favorite[aria-pressed='true'] svg {
+            color: #ffd27b;
+            fill: currentColor;
+        }
+        #send {
+            background: var(--ice);
+            color: #08201e;
+            border-radius: 15px;
+            width: 42px;
+            height: 42px;
+            margin-left: auto;
+        }
+        #send:hover {
+            background: #befffb;
+        }
+        #send svg {
+            width: 22px;
+            height: 22px;
+            stroke-width: 2.2;
+        }
+        #notice {
+            color: #ffb4a9;
+            text-align: center;
+            margin: 10px;
+        }
+        [hidden] {
+            display: none;
+        }
+        @media (max-width: 540px) {
+            .tools {
+                gap: 1px;
+            }
+            .brand {
+                font-size: 15px;
+            }
+            .pick {
+                padding-left: 6px;
+            }
+            #fresh {
+                padding: 0 8px;
+            }
+            form {
+                padding: 9px;
+            }
+        }
+        @media (max-height: 500px) {
+            #intro img {
+                display: none;
+            }
+            #intro {
+                padding-bottom: 10px;
+            }
+            header {
+                padding-block: 6px;
+            }
+        }
+    </style>
+    <body class="empty">
+        <header>
+            <div class="brand"><img src="/logo.svg" width="29" alt="" />CPU inference</div>
+            <nav>
+                <button id="unload" title="Unload model" aria-label="Unload model">
+                    <svg viewBox="0 0 24 24"><path d="M12 2v10M6 5a9 9 0 1 0 12 0" /></svg>
+                </button>
+                <button id="fresh">
+                    <svg viewBox="0 0 24 24"><path d="M12 4v16M4 12h16" /></svg>New chat
+                </button>
+            </nav>
+        </header>
+        <main>
+            <div id="intro">
+                <canvas aria-hidden="true"></canvas><img src="/logo.svg" width="66" alt="" />
+                <h1>What’s on your mind?</h1>
+            </div>
+            <div id="chat"></div>
+        </main>
+        <footer>
+            <form>
+                <textarea rows="1" placeholder="Ask anything" aria-label="Message" autofocus></textarea>
+                <div class="tools">
+                    <div class="pick"><select aria-label="Model"></select></div>
+                    <button type="button" id="favorite" title="Favorite" aria-label="Favorite">
+                        <svg viewBox="0 0 24 24">
+                            <path d="m12 2 3.1 6.4 7 1-5 5 1.2 7-6.3-3.3-6.3 3.3 1.2-7-5-5 7-1z" />
+                        </svg>
+                    </button>
+                    <button type="button" id="browse" title="Open GGUF file" aria-label="Open GGUF file">
+                        <svg viewBox="0 0 24 24"><path d="M3 19V5h7l2 3h8v3M3 19h16l3-8H6z" /></svg>
+                    </button>
+                    <button
+                        hidden
+                        type="button"
+                        id="remove"
+                        title="Remove from library"
+                        aria-label="Remove from library"
+                    >
+                        <svg viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6" /></svg>
+                    </button>
+                    <button id="send" aria-label="Send">
+                        <svg viewBox="0 0 24 24"><path d="M12 20V4m-7 7 7-7 7 7" /></svg>
+                    </button>
+                </div>
+            </form>
+            <div id="notice" role="alert"></div>
+        </footer>
+        <script src="/app.js"></script>
+    </body>
+</html>

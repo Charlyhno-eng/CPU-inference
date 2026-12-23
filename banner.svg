@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 270" role="img" aria-label="CPU inference">
+<defs>
+<radialGradient id="bg"><stop stop-color="#172c46"/><stop offset="1" stop-color="#090c13"/></radialGradient>
+<linearGradient id="a"><stop stop-color="#64f8ed"/><stop offset="1" stop-color="#46eaff" stop-opacity="0"/></linearGradient>
+<linearGradient id="b"><stop stop-color="#a595ff"/><stop offset="1" stop-color="#647aff" stop-opacity="0"/></linearGradient>
+<g id="wave" fill="none" stroke-opacity=".48">
+<path d="M-5 84 C170 4 270 338 520 95"/>
+<path d="M-5 87 C170 9 270 332 520 97"/>
+<path d="M-5 90 C170 14 270 326 520 99"/>
+<path d="M-5 93 C170 19 270 320 520 101"/>
+<path d="M-5 96 C170 24 270 314 520 103"/>
+<path d="M-5 99 C170 29 270 308 520 105"/>
+<path d="M-5 102 C170 34 270 302 520 107"/>
+<path d="M-5 105 C170 39 270 296 520 109"/>
+<path d="M-5 108 C170 44 270 290 520 111"/>
+<path d="M-5 111 C170 49 270 284 520 113"/>
+<path d="M-5 114 C170 54 270 278 520 115"/>
+<path d="M-5 117 C170 59 270 272 520 117"/>
+<path d="M-5 120 C170 64 270 266 520 119"/>
+<path d="M-5 123 C170 69 270 260 520 121"/>
+<path d="M-5 126 C170 74 270 254 520 123"/>
+<path d="M-5 129 C170 79 270 248 520 125"/>
+<path d="M-5 132 C170 84 270 242 520 127"/>
+<path d="M-5 135 C170 89 270 236 520 129"/>
+<path d="M-5 138 C170 94 270 230 520 131"/>
+<path d="M-5 141 C170 99 270 224 520 133"/>
+<path d="M-5 144 C170 104 270 218 520 135"/>
+<path d="M-5 147 C170 109 270 212 520 137"/>
+<path d="M-5 150 C170 114 270 206 520 139"/>
+<path d="M-5 153 C170 119 270 200 520 141"/>
+<path d="M-5 156 C170 124 270 194 520 143"/>
+<path d="M-5 159 C170 129 270 188 520 145"/>
+<path d="M-5 162 C170 134 270 182 520 147"/>
+<path d="M-5 165 C170 139 270 176 520 149"/>
+<path d="M-5 168 C170 144 270 170 520 151"/>
+<path d="M-5 171 C170 149 270 164 520 153"/>
+<path d="M-5 174 C170 154 270 158 520 155"/>
+<path d="M-5 177 C170 159 270 152 520 157"/>
+<path d="M-5 180 C170 164 270 146 520 159"/>
+<path d="M-5 183 C170 169 270 140 520 161"/>
+<path d="M-5 186 C170 174 270 134 520 163"/>
+<path d="M-5 189 C170 179 270 128 520 165"/>
+<path d="M-5 192 C170 184 270 122 520 167"/>
+<path d="M-5 195 C170 189 270 116 520 169"/>
+<path d="M-5 198 C170 194 270 110 520 171"/>
+<path d="M-5 201 C170 199 270 104 520 173"/>
+<path d="M-5 204 C170 204 270 98 520 175"/>
+<path d="M-5 207 C170 209 270 92 520 177"/>
+<path d="M-5 210 C170 214 270 86 520 179"/>
+<path d="M-5 213 C170 219 270 80 520 181"/>
+</g></defs>
+<rect width="1200" height="270" rx="22" fill="url(#bg)"/>
+<use href="#wave" stroke="url(#a)"/>
+<use href="#wave" stroke="url(#b)" transform="translate(1200 0) scale(-1 1)"/> <svg x="556" y="46" width="88" height="88" viewBox="0 0 64 64">
+<defs><linearGradient id="ice" x2=".8" y2="1"><stop stop-color="#baffea"/><stop offset=".5" stop-color="#50efff"/><stop offset="1" stop-color="#8f82ff"/></linearGradient></defs>
+<path fill="url(#ice)" fill-rule="evenodd" d="M32 2 62 19 32 36 2 19ZM32 11 18 19 32 27 46 19ZM2 32 10 27.5 32 40 54 27.5 62 32 32 49ZM2 45 10 40.5 32 53 54 40.5 62 45 32 62Z"/>
+</svg>
+ 
+<text x="600" y="206" text-anchor="middle" fill="#eff4ff" font-family="system-ui,sans-serif" font-size="54" font-weight="600" letter-spacing="-2">CPU inference</text></svg>

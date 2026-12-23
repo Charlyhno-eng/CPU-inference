@@ -1,0 +1,21 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")"
+mkdir -p build
+install_module() {
+    if [ ! -f "build/$1.so" ]; then
+        cp "../$2/build/$2-engine.so" "build/$1.so.tmp"
+        mv "build/$1.so.tmp" "build/$1.so"
+    fi
+}
+install_module lfm LFM3ngine
+install_module cpm CPM3ngine
+install_module qwen qwen4-35b-on-cpu
+for file in native/*; do
+    if [ ! -x build/worker ] || [ "$file" -nt build/worker ]; then
+        cc -std=gnu11 -O3 -Wall -Wextra native/worker.c -ldl -o build/worker.tmp
+        mv build/worker.tmp build/worker
+        break
+    fi
+done
+exec python3 server.py "$@"
