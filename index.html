@@ -15,6 +15,8 @@
             --muted: #a2adc2;
         }
         body {
+            overflow: hidden;
+            transition: padding 0.24s;
             margin: 0;
             background: #090c13;
             color: #eff4ff;
@@ -42,6 +44,21 @@
             justify-content: space-between;
             border-bottom: 1px solid var(--edge);
             gap: 10px;
+        }
+        #system {
+            color: var(--muted);
+            font: 12px/1.5 monospace;
+            white-space: nowrap;
+        }
+        @media (max-width: 860px) {
+            header {
+                flex-wrap: wrap;
+            }
+            #system {
+                order: 1;
+                width: 100%;
+                text-align: center;
+            }
         }
         .brand {
             font-size: 17px;
@@ -103,9 +120,10 @@
             flex: 1;
         }
         .empty main {
+            overflow: clip;
+            min-height: 180px;
             display: grid;
             align-content: end;
-            overflow: visible;
         }
         #intro {
             text-align: center;
@@ -113,6 +131,8 @@
             padding-bottom: 30px;
         }
         canvas {
+            translate: var(--mx, 0) var(--my, 0);
+            transition: translate 0.8s ease-out;
             position: absolute;
             bottom: 0;
             left: 0;
@@ -140,11 +160,8 @@
         #chat:not(:empty) {
             padding: 35px 0;
         }
-        .question,
-        .answer {
-            white-space: pre-wrap;
-        }
         .question {
+            white-space: pre-wrap;
             margin: 30px 0 28px auto;
             width: fit-content;
             max-width: 85%;
@@ -252,6 +269,7 @@
             text-align: center;
             margin: 10px;
         }
+        body:not(.empty) #intro,
         [hidden] {
             display: none;
         }
@@ -284,10 +302,6 @@
             }
         }
 
-        body {
-            overflow: hidden;
-            transition: padding 0.24s;
-        }
         aside {
             position: fixed;
             inset: 0 auto 0 0;
@@ -342,9 +356,6 @@
             padding: 12px;
             font-size: 13px;
         }
-        .answer {
-            white-space: normal;
-        }
         .answer strong {
             font: inherit;
             font-weight: 700;
@@ -382,13 +393,6 @@
             padding: 6px 12px;
             border-bottom: 1px solid var(--edge);
         }
-        #intro {
-            overflow: visible;
-        }
-        canvas {
-            translate: var(--mx, 0) var(--my, 0);
-            transition: translate 0.8s ease-out;
-        }
         .empty canvas {
             animation: drift 10s ease-in-out infinite alternate;
         }
@@ -401,10 +405,6 @@
                 transform: scale(1.15, 1.08);
                 opacity: 1;
             }
-        }
-        .empty main {
-            overflow: clip;
-            min-height: 180px;
         }
         @media (max-width: 800px) {
             body.panel {
@@ -459,6 +459,7 @@
                     </svg></button
                 ><img src="/logo.svg" width="29" alt="" />CPU inference
             </div>
+            <span id="system" title="System CPU and memory usage">CPU – · RAM –</span>
             <nav>
                 <button id="unload" title="Unload model" aria-label="Unload model">
                     <svg viewBox="0 0 24 24"><path d="M12 2v10M6 5a9 9 0 1 0 12 0" /></svg>

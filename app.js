@@ -23,6 +23,7 @@ function post(path, data = {}) {
 
 const md = markdownit({ html: false, breaks: true }).disable('image');
 md.validateLink = (url) => /^https?:\/\//i.test(url);
+const encoder = new TextEncoder();
 const storageKey = 'cpu-inference.chats.v1';
 let threads = JSON.parse(localStorage.getItem(storageKey) || '[]');
 let current = null;
@@ -77,16 +78,10 @@ function renderAnswer(element, raw) {
         element.innerHTML = md.render(raw);
         return;
     }
-    const expanded = element.querySelector('details')?.open;
+    const open = element.querySelector('details')?.open ? ' open' : '';
     const label = thinking[2] ? 'Reasoning' : 'Thinking…';
     element.innerHTML =
-        '<details' +
-        (expanded ? ' open' : '') +
-        '><summary>' +
-        label +
-        '</summary>' +
-        md.render(thinking[1]) +
-        '</details>' +
+        `<details${open}><summary>${label}</summary>${md.render(thinking[1])}</details>` +
         md.render(raw.slice(thinking[0].length));
 }
 
@@ -95,14 +90,7 @@ function restore(thread) {
     current = thread;
     options(thread.model);
     lockLibrary(false);
-    document.body.classList.remove('empty');
-    $('#intro').hidden = true;
-    for (const turn of thread.turns) {
-        append('div', 'question', turn.user);
-        append('strong', '', thread.name);
-        renderAnswer(append('div', 'answer', ''), turn.assistant);
-        append('small', '', turn.stats);
-    }
+    for (const turn of thread.turns) appendTurn(thread.name, turn);
     main.scrollTop = main.scrollHeight;
     drawThreads();
     if (matchMedia('(max-width:800px)').matches) panel(false);
@@ -112,7 +100,7 @@ function recent() {
     const items = [];
     let size = 0;
     for (const { user, assistant } of [...(current?.turns || [])].reverse()) {
-        size += new TextEncoder().encode(JSON.stringify({ user, assistant })).length;
+        size += encoder.encode(JSON.stringify({ user, assistant })).length;
         if (size > 60000) break;
         items.unshift({ user, assistant: assistant.replace(/^\s*<think>[\s\S]*?<\/think>\s*/, '') });
     }
@@ -128,15 +116,15 @@ function clearChat() {
     notice.textContent = input.value = '';
     input.style.height = '';
     document.body.classList.add('empty');
-    $('#intro').hidden = false;
     input.focus();
 }
 
-async function unload() {
+async function unload(selected = '') {
     lockLibrary(true);
     try {
         await (await post('unload')).text();
-        clearChat();
+        options(selected);
+        if (!selected || current || chat.childElementCount) clearChat();
     } catch (e) {
         notice.textContent = e.message;
     } finally {
@@ -145,11 +133,8 @@ async function unload() {
 }
 
 $('#fresh').onclick = clearChat;
-$('#unload').onclick = unload;
-model.onchange = () => {
-    options(model.value);
-    unload();
-};
+$('#unload').onclick = () => unload();
+model.onchange = () => unload(model.value);
 input.oninput = () => {
     input.style.height = 'auto';
     input.style.height = input.scrollHeight + 'px';
@@ -175,6 +160,15 @@ function append(tag, name, text) {
     element.textContent = text;
     chat.append(element);
     return element;
+}
+
+function appendTurn(name, { user, assistant, stats = 'Thinking…' }) {
+    document.body.classList.remove('empty');
+    append('div', 'question', user);
+    append('strong', '', name);
+    const answer = append('div', 'answer', '');
+    if (assistant) renderAnswer(answer, assistant);
+    return { answer, stats: append('small', '', stats) };
 }
 
 function metrics(m) {
@@ -212,19 +206,14 @@ form.onsubmit = async (e) => {
     }
     const question = input.value.trim();
     if (!question) return;
-    if (new TextEncoder().encode(question).length >= 65536) {
+    if (encoder.encode(question).length >= 65536) {
         notice.textContent = 'Message too long (65,535 bytes maximum).';
         return;
     }
     toggle(true);
     input.value = input.style.height = '';
-    document.body.classList.remove('empty');
-    $('#intro').hidden = true;
-    append('div', 'question', question);
     const name = catalog.find((m) => m.id === model.value).name;
-    append('strong', '', name);
-    const answer = append('div', 'answer', '');
-    const stats = append('small', '', 'Thinking…');
+    const { answer, stats } = appendTurn(name, { user: question });
     main.scrollTop = main.scrollHeight;
     const decoder = new TextDecoder();
     let raw = '',
@@ -246,10 +235,12 @@ form.onsubmit = async (e) => {
                     const bytes = Uint8Array.from(m.hex.match(/../g), (h) => parseInt(h, 16));
                     raw += decoder.decode(bytes, { stream: true });
                 }
-                stats.textContent = metrics(m);
+                stats.textContent = !raw && m.tokens && !m.done
+                    ? 'Thinking… · ' + m.tokens + ' tokens · CPU ' + m.cpu + '%'
+                    : metrics(m);
                 done = m.done;
             }
-            renderAnswer(answer, raw);
+            if (raw) renderAnswer(answer, raw);
             if (bottom) main.scrollTop = main.scrollHeight;
         }
         if (!done) throw Error('Connection lost.');
@@ -275,7 +266,7 @@ let catalog = [];
 function lockLibrary(locked) {
     for (const control of document.querySelectorAll('button:not(#panel,#close),select'))
         control.disabled = locked;
-    send.disabled = $('#favorite').disabled = model.disabled = locked || !model.value;
+    send.disabled = $('#favorite').disabled = locked || !model.value;
     const current = catalog.find((item) => item.id === model.value);
     $('#favorite').title = current?.favorite ? 'Remove from favorites' : 'Add to favorites';
     $('#favorite').setAttribute('aria-pressed', String(!!current?.favorite));
@@ -283,7 +274,9 @@ function lockLibrary(locked) {
 }
 
 function options(selected) {
-    model.replaceChildren();
+    const placeholder = new Option('Select a model', '');
+    placeholder.hidden = placeholder.disabled = true;
+    model.replaceChildren(placeholder);
     for (const item of catalog) {
         if (!item.favorite && selected !== item.id) continue;
         const option = new Option((item.favorite ? '★  ' : '') + item.name, item.id);
@@ -291,10 +284,7 @@ function options(selected) {
         option.title = item.path;
         model.append(option);
     }
-    if (!model.length || (selected && !catalog.some((m) => m.id === selected))) {
-        model.add(new Option('Open a GGUF file', ''));
-        model.value = '';
-    } else if (selected) model.value = selected;
+    model.value = catalog.some((m) => m.id === selected) ? selected : '';
 }
 async function library(action) {
     const previous = model.value;
@@ -304,10 +294,8 @@ async function library(action) {
         const data = await (await post(action, { model: previous })).json();
         if (data.error) throw Error(data.error);
         catalog = data.models;
-        const selected = data.selected || previous;
-        options(selected);
-        if (data.selected && data.selected !== previous && current?.model !== data.selected)
-            await unload();
+        if (data.selected && data.selected !== previous) await unload(data.selected);
+        else options(previous);
     } catch (error) {
         notice.textContent = error.message;
     } finally {
@@ -316,6 +304,23 @@ async function library(action) {
 }
 for (const action of ['browse', 'favorite']) $('#' + action).onclick = () => library(action);
 library('models');
+
+async function monitor(previous) {
+    const display = $('#system');
+    try {
+        const sample = await (await post('resources')).json();
+        const elapsed = sample.total - previous?.total;
+        const cpu = elapsed > 0
+            ? Math.round(100 * (1 - (sample.idle - previous.idle) / elapsed)) : '–';
+        const gib = (kb) => (kb / 1048576).toFixed(1);
+        display.textContent = `CPU ${cpu}% · RAM ${gib(sample.used)} / ${gib(sample.capacity)} GiB`;
+        previous = sample;
+    } catch {
+        display.textContent = 'CPU – · RAM –';
+    }
+    setTimeout(monitor, 1000, previous);
+}
+monitor();
 
 // Draw the two ribbons only when the viewport changes.
 function ribbons() {

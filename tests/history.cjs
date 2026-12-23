@@ -23,6 +23,10 @@ async function run() {
         await page.goto(message.toString().trim().split(' ').pop());
         await page.waitForSelector('select:enabled');
         assert.equal(await page.locator('option:not([hidden])').count(), 3);
+        assert.equal(await page.inputValue('select'), '');
+        assert.ok(await page.isDisabled('#send'));
+        await page.selectOption('select', 'lfm');
+        await page.waitForSelector('select:enabled');
         await page.click('#favorite');
         await page.waitForSelector('#favorite[aria-pressed=false]:enabled');
         assert.equal(await page.locator('option:not([hidden])').count(), 2);

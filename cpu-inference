@@ -24,4 +24,5 @@ for file in native/*; do
         break
     fi
 done
+export MINI_LFM_DIRECT="${MINI_LFM_DIRECT-1}"
 exec python3 server.py "$@"

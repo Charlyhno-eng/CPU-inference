@@ -113,6 +113,7 @@ static void emit(const char *bytes, size_t length, MiniStats stats, const MiniRe
 
 static char buffer[8192];
 static size_t buffered;
+static bool visible;
 
 static void output(const char *p, size_t n, MiniStats stats, void *data) {
     (void)data;
@@ -127,7 +128,8 @@ static void output(const char *p, size_t n, MiniStats stats, void *data) {
     }
     if (n) memcpy(buffer + buffered, p, n);
     buffered += n;
-    if (now - last_emit >= .125) {
+    if ((n && !visible) || now - last_emit >= (n ? .033 : .125)) {
+        if (n) visible = true;
         emit(buffer, buffered, stats, NULL);
         buffered = 0;
         last_emit = now;
@@ -157,6 +159,7 @@ static int benchmark(void) {
     const char *order = "WABBA";
     for (int i = 0; order[i]; i++) {
         api->reset(engine);
+        visible = false;
         last_emit = 0;
         buffered = 0;
         bool web = order[i] == 'B';
@@ -178,8 +181,10 @@ int main(int argc, char **argv) {
         fprintf(stderr, "%s\n", dlerror());
         return 1;
     }
+    const char *name = strrchr(argv[1], '/');
+    bool lfm = !strcmp(name ? name + 1 : argv[1], "lfm.so");
     MiniOptions options = {.model_path = argv[2], .context = atoi(argv[3]),
-        .max_tokens = 1024, .seed = UINT32_MAX, .quiet_backend = true};
+        .max_tokens = lfm ? 4096 : 1024, .seed = UINT32_MAX, .quiet_backend = true};
     if (bench) {
         options.greedy = true;
         options.seed = 42;
@@ -203,9 +208,7 @@ int main(int argc, char **argv) {
         api->close(engine);
         return status;
     }
-    const char *name = strrchr(argv[1], '/');
-    if (!strcmp(name ? name + 1 : argv[1], "lfm.so") && api->status(engine).threads == 4)
-        pin_lfm_threads();
+    if (lfm && api->status(engine).threads == 4) pin_lfm_threads();
     char question[MINI_QUESTION_BYTES];
     unsigned length;
     while (scanf("%u", &length) == 1 && getchar() == '\n' && length < sizeof question) {
@@ -215,6 +218,7 @@ int main(int argc, char **argv) {
             api->reset(engine);
             continue;
         }
+        visible = false;
         last_emit = 0;
         resources(true);
         MiniResult result = api->generate(engine, question, &cancel, output, NULL);

@@ -17,6 +17,7 @@ FILES = {
     "cpm": "MiniCPM5-15B-A2.5B-Q6_K.gguf",
     "qwen": "Qwen4-35B-A3B/Qwen4-35B-A3B-UD-IQ3_XXS-00001-of-00002.gguf",
 }
+LIBRARY_ROUTES = {"/models", "/browse", "/favorite", "/remove"}
 
 
 class Engine:
@@ -49,40 +50,37 @@ class Engine:
         path, backend = identify(library.paths[model])
         if not (ROOT / f"build/{backend}.so").exists():
             backend = "generic"
-        if self.owner and self.owner[0] != model:
+        proc = self.generic.proc if self.generic else self.process
+        if proc and (proc.poll() is not None or self.owner[0] != model):
             self.close()
-        if self.generic and self.generic.proc.poll() is not None:
-            self.close()
-        if self.process and self.process.poll() is not None:
-            self.close()
-        if not self.process:
+        if not self.generic and not self.process:
             context = os.getenv("MINI_CONTEXT", "")
             if not (context.isascii() and context.isdigit() and len(context) <= 5
                     and 128 <= int(context) <= 32768):
                 context = "8192" if backend == "generic" else "0" if backend == "qwen" else "32000"
             if backend == "generic":
-                if not self.generic:
-                    self.generic = Generic(path, context)
-                self.owner = (model, session)
-                yield from self.generic.generate(history, question)
-                return
-            self.process = subprocess.Popen(
-                [ROOT / "build/worker", ROOT / f"build/{backend}.so", path, context],
-                stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+                self.generic = Generic(path, context)
+            else:
+                self.process = subprocess.Popen(
+                    [ROOT / "build/worker", ROOT / f"build/{backend}.so", path, context],
+                    stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        previous, self.owner = self.owner, (model, session)
+        if self.generic:
+            yield from self.generic.generate(history, question)
+            return
         p = self.process
-        if self.owner and self.owner != (model, session):
+        if previous and previous != self.owner:
             p.stdin.write(b"0\n")
-        if self.owner != (model, session) and history:
+        if previous != self.owner and history:
             # The native ABI accepts a single user message after a reset.
-            prefix = ""
+            prefix = b""
             for turn in reversed(history):
-                part = f"User: {turn['user']}\nAssistant: {turn['assistant']}\n"
-                if len((part + prefix).encode()) + len(question) > 60000:
+                part = f"User: {turn['user']}\nAssistant: {turn['assistant']}\n".encode()
+                if len(part) + len(prefix) + len(question) > 60000:
                     break
                 prefix = part + prefix
             if prefix:
-                question = ("Previous conversation:\n" + prefix + "User: ").encode() + question
-        self.owner = (model, session)
+                question = b"Previous conversation:\n" + prefix + b"User: " + question
         p.stdin.write(str(len(question)).encode() + b"\n" + question)
         p.stdin.flush()
         for line in p.stdout:
@@ -132,12 +130,22 @@ class Handler(BaseHTTPRequestHandler):
             session = body["session"]
             if not isinstance(session, str) or not session:
                 raise ValueError
+            if self.path == "/resources":
+                with open("/proc/stat") as stat:
+                    ticks = list(map(int, stat.readline().split()[1:9]))
+                with open("/proc/meminfo") as mem:
+                    ram = {k: int(v) for k, v, *_ in map(str.split, mem)
+                           if k in ("MemTotal:", "MemAvailable:")}
+                self.headers_for("application/json")
+                return self.wfile.write(json.dumps(dict(total=sum(ticks), idle=sum(ticks[3:5]),
+                    used=ram["MemTotal:"] - ram["MemAvailable:"], capacity=ram["MemTotal:"])).encode())
             if self.path == "/stop":
                 p = engine.process
-                if engine.generic and engine.active == session:
-                    engine.generic.stop()
-                if p and engine.active == session:
-                    p.send_signal(signal.SIGUSR1)
+                if engine.active == session:
+                    if engine.generic:
+                        engine.generic.stop()
+                    elif p:
+                        p.send_signal(signal.SIGUSR1)
                 return self.headers_for("text/plain")
             if self.path == "/chat":
                 history = body.get("history", [])
@@ -149,14 +157,14 @@ class Handler(BaseHTTPRequestHandler):
                 question = body["question"].strip().encode()
                 if model not in library.paths or not 0 < len(question) < 65536 or b'\0' in question:
                     raise ValueError
-            elif self.path not in ("/unload", "/models", "/browse", "/favorite", "/remove"):
+            elif self.path != "/unload" and self.path not in LIBRARY_ROUTES:
                 raise ValueError
         except (TypeError, KeyError, ValueError, AttributeError):
             return self.send_error(400)
         if not engine.lock.acquire(False):
             return self.send_error(409)
         try:
-            if self.path in ("/models", "/browse", "/favorite", "/remove"):
+            if self.path in LIBRARY_ROUTES:
                 self.headers_for("application/json")
                 try:
                     result = library.update(self.path, body.get("model"))

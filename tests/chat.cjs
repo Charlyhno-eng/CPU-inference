@@ -66,6 +66,10 @@ async function run() {
         await page.click('#unload');
         await page.waitForSelector('select:enabled');
         assert.equal(await page.locator('.answer').count(), 0);
+        assert.equal(await page.inputValue('select'), '');
+        assert.ok(await page.isDisabled('#send'));
+        assert.ok(await page.isDisabled('#favorite'));
+        assert.match(await page.textContent('#system'), /CPU \d+% · RAM [\d.]+ \/ [\d.]+ GiB/);
         assert.deepEqual(errors, []);
     } finally {
         if (browser) await browser.close();

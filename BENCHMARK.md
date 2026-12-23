@@ -38,3 +38,15 @@ Stop the chat and run `./cpu-inference --compare` to repeat the short protocol w
 These tests compare output modes on identical libraries. Preliminary runs with the original executables and default sampling yielded different answer lengths. System load, temperature and disk cache varied. Performance parity remains unproven.
 
 See [CPU usage over multiple turns](measurements/README.md) for raw results and reproduction steps.
+
+## LFM3 Uncensored AD Q4_K_M
+
+The standard GGUF uses Q4_K and Q6_K for its quantized matrices. Uncensored AD also uses Q8_0 and 30 Q5_K matrices. The updated LFM3ngine module includes 18 Q5_K feed-forward gate and up projections in its existing lossy, prompt-calibrated Q3 cache during decoding. The first layer and Q5_K down projections stay at original precision. The GGUF stays unchanged. Generated text can change.
+
+On the same i7-1195G7, tests/duration.c ran four launches in original, modified, modified, original order. Each used four threads, a 32,000-token context, greedy decoding, seed 42 and three consecutive science prompts with a 96-token reply cap (165–325 occupied positions). Pooled decode across six replies per build was 29.50 → 32.17 tok/s. Mean initial time to first token rose from 1.09 to 1.41 s and peak sampled RSS from 1,574 to 1,684 MiB. Individual modified runs varied from 22.84 to 37.37 tok/s.
+
+With a 384-token reply cap and one rainbow explanation per launch, reversing the build order gave 32.32 → 35.03 tok/s (405 positions occupied). Mean time including initial prefill and decode fell from 12.90 to 12.32 s, excluding model loading.
+
+A broader trial also compressed Q5_K down projections. It reached 42.98 against 35.53 tok/s in a separate four-turn, 128-token comparison. We rejected it after repetitive output on a French logic prompt. The selected variant answered ten short questions correctly in two greedy prompts. This small sample does not establish general accuracy.
+
+To use the change in an existing installation, rebuild the neighboring LFM3ngine target with Q5_K support in src/backend/lfm3_q3_decode.h and replace build/lfm.so with its LFM3ngine-engine.so while the server is stopped. The launcher only installs missing modules.
