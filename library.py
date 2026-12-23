@@ -25,8 +25,6 @@ def identify(path):
     data = header.partition(marker)[2]
     size = int.from_bytes(data[:8], "little")
     arch = data[8:8+size].decode("ascii", "replace")
-    if len(arch) != size or arch not in ARCH:
-        raise ValueError("Unsupported architecture. Choose LFM3, MiniCPM5 or Qwen4.")
     split = re.fullmatch(r"(.+)-(\d{5})-of-(\d{5})\.gguf", path.name, re.I)
     if split:
         base, part, total = split.groups()
@@ -38,7 +36,7 @@ def identify(path):
                 raise ValueError(f"Missing shard {shard.name}")
             if n == 1:
                 path = shard
-    return path, ARCH[arch]
+    return path, ARCH.get(arch, "generic")
 
 
 def pick():
@@ -61,11 +59,13 @@ class Library:
     def __init__(self, directory, files):
         self.defaults = {key: (directory / name).absolute() for key, name in files.items()}
         self.paths = dict(self.defaults)
-        self.stars = set()
+        self.stars = set(self.defaults)
         if CONFIG.exists():
             saved = json.loads(CONFIG.read_text())
             for path in saved["paths"]:
                 self.add(Path(path))
+            if saved.get("version") == 2:
+                self.stars.clear()
             self.stars.update(saved["stars"])
 
     def add(self, path):
@@ -78,7 +78,7 @@ class Library:
 
     def save(self):
         CONFIG.parent.mkdir(parents=True, exist_ok=True)
-        data = {"paths": [str(p) for k, p in self.paths.items() if k not in self.defaults],
+        data = {"version": 2, "paths": [str(p) for k, p in self.paths.items() if k not in self.defaults],
                 "stars": sorted(self.stars)}
         with tempfile.NamedTemporaryFile(dir=CONFIG.parent, mode="w", delete=False) as f:
             json.dump(data, f)

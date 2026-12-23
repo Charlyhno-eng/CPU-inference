@@ -283,15 +283,187 @@
                 padding-block: 6px;
             }
         }
+
+        body {
+            overflow: hidden;
+            transition: padding 0.24s;
+        }
+        aside {
+            position: fixed;
+            inset: 0 auto 0 0;
+            width: 260px;
+            padding: 20px 12px;
+            z-index: 5;
+            overflow: auto;
+            background: #0e131efc;
+            border-right: 1px solid var(--edge);
+            transform: translateX(-100%);
+            transition: transform 0.24s;
+        }
+        body.panel {
+            padding-left: 260px;
+        }
+        .panel aside {
+            transform: none;
+        }
+        aside nav {
+            justify-content: space-between;
+            margin: 0 6px 20px;
+            font-weight: 600;
+        }
+        #threads > div {
+            display: flex;
+            border-radius: 12px;
+            margin: 4px 0;
+        }
+        #threads > div:hover,
+        #threads .current {
+            background: #ffffff09;
+        }
+        #threads .current button:first-child {
+            color: var(--ice);
+        }
+        #threads button:first-child {
+            display: block;
+            flex: 1;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+            min-width: 0;
+            text-align: left;
+            padding-left: 12px;
+        }
+        #threads button:last-child:hover {
+            color: #ffada5;
+        }
+        #threads:empty:after {
+            content: 'No conversations yet';
+            color: var(--muted);
+            padding: 12px;
+            font-size: 13px;
+        }
+        .answer {
+            white-space: normal;
+        }
+        .answer strong {
+            font: inherit;
+            font-weight: 700;
+            color: inherit;
+        }
+        .answer :is(h1, h2, h3) {
+            font-size: 1.28em;
+            letter-spacing: -0.02em;
+            font-weight: 650;
+        }
+        .answer a {
+            color: var(--ice);
+        }
+        .answer pre,
+        .answer table {
+            display: block;
+            overflow: auto;
+            border-radius: 12px;
+            background: #070a11;
+            padding: 15px;
+        }
+        .answer :not(pre) > code {
+            background: #ffffff10;
+            padding: 2px 5px;
+            border-radius: 5px;
+        }
+        .answer blockquote {
+            margin-left: 0;
+            padding-left: 18px;
+            border-left: 3px solid #548597;
+            color: #bfd0de;
+        }
+        th,
+        td {
+            padding: 6px 12px;
+            border-bottom: 1px solid var(--edge);
+        }
+        #intro {
+            overflow: visible;
+        }
+        canvas {
+            translate: var(--mx, 0) var(--my, 0);
+            transition: translate 0.8s ease-out;
+        }
+        .empty canvas {
+            animation: drift 10s ease-in-out infinite alternate;
+        }
+        @keyframes drift {
+            from {
+                transform: scale(1.09, 0.96);
+                opacity: 0.77;
+            }
+            to {
+                transform: scale(1.15, 1.08);
+                opacity: 1;
+            }
+        }
+        .empty main {
+            overflow: clip;
+            min-height: 180px;
+        }
+        @media (max-width: 800px) {
+            body.panel {
+                padding-left: 0;
+            }
+            .panel aside {
+                box-shadow: 0 0 0 100vw #0007;
+            }
+        }
+        @media (max-width: 480px) {
+            #fresh {
+                font-size: 0;
+                gap: 0;
+            }
+            .brand {
+                gap: 4px;
+            }
+        }
+        @media (prefers-reduced-motion: reduce) {
+            body,
+            aside,
+            canvas,
+            .empty canvas {
+                transition: none;
+                animation: none;
+                translate: none;
+            }
+        }
+        .answer details {
+            color: var(--muted);
+            font-size: 14px;
+        }
+        .answer summary {
+            cursor: pointer;
+            width: fit-content;
+        }
+        .answer summary:hover {
+            color: var(--ice);
+        }
     </style>
     <body class="empty">
+        <aside inert>
+            <nav>History<button id="close" aria-label="Close history">✕</button></nav>
+            <div id="threads"></div>
+        </aside>
         <header>
-            <div class="brand"><img src="/logo.svg" width="29" alt="" />CPU inference</div>
+            <div class="brand">
+                <button id="panel" title="History" aria-label="History" aria-expanded="false">
+                    <svg viewBox="0 0 24 24">
+                        <rect x="3" y="4" width="18" height="16" rx="3" />
+                        <path d="M9 4v16" />
+                    </svg></button
+                ><img src="/logo.svg" width="29" alt="" />CPU inference
+            </div>
             <nav>
                 <button id="unload" title="Unload model" aria-label="Unload model">
                     <svg viewBox="0 0 24 24"><path d="M12 2v10M6 5a9 9 0 1 0 12 0" /></svg>
                 </button>
-                <button id="fresh">
+                <button id="fresh" aria-label="New chat">
                     <svg viewBox="0 0 24 24"><path d="M12 4v16M4 12h16" /></svg>New chat
                 </button>
             </nav>
@@ -316,15 +488,6 @@
                     <button type="button" id="browse" title="Open GGUF file" aria-label="Open GGUF file">
                         <svg viewBox="0 0 24 24"><path d="M3 19V5h7l2 3h8v3M3 19h16l3-8H6z" /></svg>
                     </button>
-                    <button
-                        hidden
-                        type="button"
-                        id="remove"
-                        title="Remove from library"
-                        aria-label="Remove from library"
-                    >
-                        <svg viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6" /></svg>
-                    </button>
                     <button id="send" aria-label="Send">
                         <svg viewBox="0 0 24 24"><path d="M12 20V4m-7 7 7-7 7 7" /></svg>
                     </button>
@@ -332,6 +495,7 @@
             </form>
             <div id="notice" role="alert"></div>
         </footer>
+        <script src="/markdown.js"></script>
         <script src="/app.js"></script>
     </body>
 </html>

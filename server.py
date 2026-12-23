@@ -1,3 +1,4 @@
+from generic import Generic
 from library import Library, identify
 import argparse
 import json
@@ -22,10 +23,14 @@ class Engine:
     def __init__(self):
         self.lock = threading.Lock()
         self.process = None
+        self.generic = None
         self.owner = None
         self.active = None
 
     def close(self):
+        if self.generic:
+            self.generic.close()
+            self.generic = None
         p, self.process = self.process, None
         self.owner = None
         if p:
@@ -40,21 +45,43 @@ class Engine:
                 p.wait()
             p.stdout.close()
 
-    def generate(self, model, session, question):
+    def generate(self, model, session, question, history):
         path, backend = identify(library.paths[model])
-        if self.process and (self.process.poll() is not None or self.owner[0] != model):
+        if not (ROOT / f"build/{backend}.so").exists():
+            backend = "generic"
+        if self.owner and self.owner[0] != model:
+            self.close()
+        if self.generic and self.generic.proc.poll() is not None:
+            self.close()
+        if self.process and self.process.poll() is not None:
             self.close()
         if not self.process:
             context = os.getenv("MINI_CONTEXT", "")
             if not (context.isascii() and context.isdigit() and len(context) <= 5
                     and 128 <= int(context) <= 32768):
-                context = "0" if backend == "qwen" else "32000"
+                context = "8192" if backend == "generic" else "0" if backend == "qwen" else "32000"
+            if backend == "generic":
+                if not self.generic:
+                    self.generic = Generic(path, context)
+                self.owner = (model, session)
+                yield from self.generic.generate(history, question)
+                return
             self.process = subprocess.Popen(
                 [ROOT / "build/worker", ROOT / f"build/{backend}.so", path, context],
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE)
         p = self.process
         if self.owner and self.owner != (model, session):
             p.stdin.write(b"0\n")
+        if self.owner != (model, session) and history:
+            # The native ABI accepts a single user message after a reset.
+            prefix = ""
+            for turn in reversed(history):
+                part = f"User: {turn['user']}\nAssistant: {turn['assistant']}\n"
+                if len((part + prefix).encode()) + len(question) > 60000:
+                    break
+                prefix = part + prefix
+            if prefix:
+                question = ("Previous conversation:\n" + prefix + "User: ").encode() + question
         self.owner = (model, session)
         p.stdin.write(str(len(question)).encode() + b"\n" + question)
         p.stdin.flush()
@@ -85,7 +112,7 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
 
     def do_GET(self):
-        files = {"/logo.svg": ("logo.svg", "image/svg+xml"), "/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascript")}
+        files = {"/markdown.js": ("vendor/markdown-it.min.js", "text/javascript"), "/logo.svg": ("logo.svg", "image/svg+xml"), "/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascript")}
         if self.path not in files or self.headers.get("Host") != self.server.host:
             return self.send_error(404)
         name, mime = files[self.path]
@@ -107,10 +134,17 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError
             if self.path == "/stop":
                 p = engine.process
+                if engine.generic and engine.active == session:
+                    engine.generic.stop()
                 if p and engine.active == session:
                     p.send_signal(signal.SIGUSR1)
                 return self.headers_for("text/plain")
             if self.path == "/chat":
+                history = body.get("history", [])
+                if not isinstance(history, list) or not all(
+                        isinstance(t, dict) and all(isinstance(t.get(k), str) and "\0" not in t[k]
+                        for k in ("user", "assistant")) for t in history):
+                    raise ValueError
                 model = body["model"]
                 question = body["question"].strip().encode()
                 if model not in library.paths or not 0 < len(question) < 65536 or b'\0' in question:
@@ -134,7 +168,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.headers_for("text/plain")
             self.headers_for("application/x-ndjson")
             engine.active = session
-            for line in engine.generate(model, session, question):
+            for line in engine.generate(model, session, question, history):
                 self.wfile.write(line)
         except (ValueError, OSError) as exc:
             engine.close()

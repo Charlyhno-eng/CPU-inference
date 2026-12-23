@@ -21,7 +21,108 @@ function post(path, data = {}) {
     });
 }
 
+const md = markdownit({ html: false, breaks: true }).disable('image');
+md.validateLink = (url) => /^https?:\/\//i.test(url);
+const storageKey = 'cpu-inference.chats.v1';
+let threads = JSON.parse(localStorage.getItem(storageKey) || '[]');
+let current = null;
+
+function panel(open) {
+    document.body.classList.toggle('panel', open);
+    $('aside').inert = !open;
+    $('#panel').setAttribute('aria-expanded', String(open));
+}
+$('#panel').onclick = () => panel($('aside').inert);
+$('#close').onclick = () => panel(false);
+document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') panel(false);
+});
+document.addEventListener('click', (e) => {
+    if (matchMedia('(max-width:800px)').matches && !e.target.closest('aside,#panel')) panel(false);
+});
+function drawThreads() {
+    $('#threads').replaceChildren();
+    for (const thread of threads) {
+        const row = document.createElement('div');
+        if (thread === current) row.className = 'current';
+        const open = document.createElement('button');
+        open.textContent = open.title = thread.title;
+        open.onclick = () => restore(thread);
+        const remove = document.createElement('button');
+        remove.title = 'Delete conversation';
+        remove.setAttribute('aria-label', 'Delete conversation');
+        remove.innerHTML =
+            '<svg viewBox="0 0 24 24"><path d="M4 6h16M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7m4-7v7"/></svg>';
+        remove.onclick = () => {
+            if (!confirm('Delete this conversation?')) return;
+            threads = threads.filter((t) => t !== thread);
+            if (current === thread) clearChat();
+            persist();
+        };
+        row.append(open, remove);
+        $('#threads').append(row);
+    }
+}
+function persist() {
+    try {
+        localStorage.setItem(storageKey, JSON.stringify(threads));
+    } catch {
+        notice.textContent = 'History could not be saved. Check browser storage.';
+    }
+    drawThreads();
+}
+function renderAnswer(element, raw) {
+    const thinking = raw.match(/^\s*<think>([\s\S]*?)(<\/think>|$)/);
+    if (!thinking) {
+        element.innerHTML = md.render(raw);
+        return;
+    }
+    const expanded = element.querySelector('details')?.open;
+    const label = thinking[2] ? 'Reasoning' : 'Thinking…';
+    element.innerHTML =
+        '<details' +
+        (expanded ? ' open' : '') +
+        '><summary>' +
+        label +
+        '</summary>' +
+        md.render(thinking[1]) +
+        '</details>' +
+        md.render(raw.slice(thinking[0].length));
+}
+
+function restore(thread) {
+    clearChat();
+    current = thread;
+    options(thread.model);
+    lockLibrary(false);
+    document.body.classList.remove('empty');
+    $('#intro').hidden = true;
+    for (const turn of thread.turns) {
+        append('div', 'question', turn.user);
+        append('strong', '', thread.name);
+        renderAnswer(append('div', 'answer', ''), turn.assistant);
+        append('small', '', turn.stats);
+    }
+    main.scrollTop = main.scrollHeight;
+    drawThreads();
+    if (matchMedia('(max-width:800px)').matches) panel(false);
+    if (!model.value) notice.textContent = 'Model unavailable. Open its GGUF to continue.';
+}
+function recent() {
+    const items = [];
+    let size = 0;
+    for (const { user, assistant } of [...(current?.turns || [])].reverse()) {
+        size += new TextEncoder().encode(JSON.stringify({ user, assistant })).length;
+        if (size > 60000) break;
+        items.unshift({ user, assistant: assistant.replace(/^\s*<think>[\s\S]*?<\/think>\s*/, '') });
+    }
+    return items;
+}
+drawThreads();
+
 function clearChat() {
+    current = null;
+    drawThreads();
     session = crypto.randomUUID();
     chat.replaceChildren();
     notice.textContent = input.value = '';
@@ -44,7 +145,11 @@ async function unload() {
 }
 
 $('#fresh').onclick = clearChat;
-$('#unload').onclick = model.onchange = unload;
+$('#unload').onclick = unload;
+model.onchange = () => {
+    options(model.value);
+    unload();
+};
 input.oninput = () => {
     input.style.height = 'auto';
     input.style.height = input.scrollHeight + 'px';
@@ -116,15 +221,17 @@ form.onsubmit = async (e) => {
     document.body.classList.remove('empty');
     $('#intro').hidden = true;
     append('div', 'question', question);
-    append('strong', '', model.selectedOptions[0].textContent.split(' · ')[0]);
+    const name = catalog.find((m) => m.id === model.value).name;
+    append('strong', '', name);
     const answer = append('div', 'answer', '');
     const stats = append('small', '', 'Thinking…');
     main.scrollTop = main.scrollHeight;
     const decoder = new TextDecoder();
-    let pending = '',
+    let raw = '',
+        pending = '',
         done = false;
     try {
-        const response = await post('chat', { question, model: model.value });
+        const response = await post('chat', { question, model: model.value, history: recent() });
         const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
         while (true) {
             const chunk = await reader.read();
@@ -137,16 +244,23 @@ form.onsubmit = async (e) => {
                 if (m.error) throw Error(m.error);
                 if (m.hex) {
                     const bytes = Uint8Array.from(m.hex.match(/../g), (h) => parseInt(h, 16));
-                    answer.append(decoder.decode(bytes, { stream: true }));
+                    raw += decoder.decode(bytes, { stream: true });
                 }
                 stats.textContent = metrics(m);
                 done = m.done;
             }
+            renderAnswer(answer, raw);
             if (bottom) main.scrollTop = main.scrollHeight;
         }
         if (!done) throw Error('Connection lost.');
-        answer.append(decoder.decode());
-        answer.normalize();
+        raw += decoder.decode();
+        renderAnswer(answer, raw);
+        if (raw) {
+            current ||= { title: question.slice(0, 90), model: model.value, name, turns: [] };
+            current.turns.push({ user: question, assistant: raw, stats: stats.textContent });
+            threads = [current, ...threads.filter((t) => t !== current)];
+            persist();
+        }
     } catch (error) {
         stats.textContent = '';
         notice.textContent = error.message;
@@ -159,14 +273,29 @@ form.onsubmit = async (e) => {
 
 let catalog = [];
 function lockLibrary(locked) {
-    for (const control of document.querySelectorAll('button,select')) control.disabled = locked;
+    for (const control of document.querySelectorAll('button:not(#panel,#close),select'))
+        control.disabled = locked;
     send.disabled = $('#favorite').disabled = model.disabled = locked || !model.value;
     const current = catalog.find((item) => item.id === model.value);
-    $('#remove').hidden = !current?.custom;
+    $('#favorite').title = current?.favorite ? 'Remove from favorites' : 'Add to favorites';
     $('#favorite').setAttribute('aria-pressed', String(!!current?.favorite));
     model.title = current?.path || 'Open a GGUF file';
 }
 
+function options(selected) {
+    model.replaceChildren();
+    for (const item of catalog) {
+        if (!item.favorite && selected !== item.id) continue;
+        const option = new Option((item.favorite ? '★  ' : '') + item.name, item.id);
+        option.hidden = !item.favorite;
+        option.title = item.path;
+        model.append(option);
+    }
+    if (!model.length || (selected && !catalog.some((m) => m.id === selected))) {
+        model.add(new Option('Open a GGUF file', ''));
+        model.value = '';
+    } else if (selected) model.value = selected;
+}
 async function library(action) {
     const previous = model.value;
     lockLibrary(true);
@@ -175,28 +304,17 @@ async function library(action) {
         const data = await (await post(action, { model: previous })).json();
         if (data.error) throw Error(data.error);
         catalog = data.models;
-        model.replaceChildren();
-        for (const favorite of [true, false]) {
-            const group = document.createElement('optgroup');
-            group.label = favorite ? 'Favorites' : 'Models';
-            for (const item of catalog.filter((m) => m.favorite === favorite)) {
-                const option = new Option(item.name, item.id);
-                option.title = item.path;
-                group.append(option);
-            }
-            if (group.children.length) model.append(group);
-        }
-        if (!catalog.length) model.add(new Option('Open a GGUF file', ''));
-        if (data.selected) model.value = data.selected;
-        else if (catalog.some((item) => item.id === previous)) model.value = previous;
-        if (action !== 'models' && model.value !== previous) await unload();
+        const selected = data.selected || previous;
+        options(selected);
+        if (data.selected && data.selected !== previous && current?.model !== data.selected)
+            await unload();
     } catch (error) {
         notice.textContent = error.message;
     } finally {
         lockLibrary(false);
     }
 }
-for (const action of ['browse', 'favorite', 'remove']) $('#' + action).onclick = () => library(action);
+for (const action of ['browse', 'favorite']) $('#' + action).onclick = () => library(action);
 library('models');
 
 // Draw the two ribbons only when the viewport changes.
@@ -229,3 +347,10 @@ function ribbons() {
     }
 }
 new ResizeObserver(ribbons).observe($('canvas'));
+
+document.addEventListener('pointermove', (e) => {
+    if (!document.body.classList.contains('empty') || e.pointerType !== 'mouse') return;
+    const style = $('canvas').style;
+    style.setProperty('--mx', (e.clientX / innerWidth - 0.5) * 36 + 'px');
+    style.setProperty('--my', (e.clientY / innerHeight - 0.5) * 50 + 'px');
+});
