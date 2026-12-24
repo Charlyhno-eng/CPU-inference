@@ -1,21 +1,21 @@
 ![CPU inference](banner.svg)
 
-## Optimized models
+## CPU inference
 
-- **LFM3** — 1.7B parameters. The smallest model for fast local chats.
-- **MiniCPM5** — 15B parameters, 2.5B active per token.
-- **Qwen4** — 35B parameters, 3B active per token. Adjusts context size to available memory.
+Local GGUF chat with a C11 inference engine. The [native sources](native/cpu/) include the GGUF reader, tokenizer, quantized CPU kernels, model layers, context state and text generation.
 
-Other GGUF files use a local llama-server. Support depends on the architecture and quantization.
+- **LFM3** 1.7B Q4_K_M, standard and Uncensored AD
+- **MiniCPM5 MoE** 15B A2.5B Q6_K
+- **Qwen4Exp** 35B A3B UD-IQ3_XXS, two shards
 
 ## Run
+
+On Linux x86-64 with AVX2, FMA and F16C, install GCC with OpenMP, GNU Make and Python 3. Supply the model weights separately. The first launch compiles the worker locally.
 
 ```sh
 ./cpu-inference
 ```
 
-Linux requires Python 3, a C11 compiler and a compatible backend. On first launch the script copies them from the neighboring projects into `build/`.
-
 Click the **folder** to open a compatible GGUF with Zenity or KDialog. The **star** adds or removes a favorite. Open **History** to resume or delete a chat.
 
-[Setup and controls](SETUP.md) · [Benchmarks](BENCHMARK.md) · [CPU usage](measurements/README.md)
+[Setup and controls](SETUP.md) · [Engine](native/cpu/README.md) · [Benchmarks](BENCHMARK.md)

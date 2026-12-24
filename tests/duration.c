@@ -25,24 +25,17 @@ static void measure(const char *p, size_t n, MiniStats stats, void *data) {
 }
 
 int main(int argc, char **argv) {
-    if (argc != 6) return 2;
-    void *module = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
-    if (!module || !(api = dlsym(module, "mini_engine_api_v3"))) {
-        fprintf(stderr, "%s\n", dlerror());
-        return 1;
-    }
-    MiniOptions options = {.model_path = argv[2], .context = atoi(argv[3]),
-        .max_tokens = atoi(argv[4]), .seed = 42, .greedy = true, .quiet_backend = true};
+    if (argc != 5) return 2;
+    api = &mini_engine_api_v3;
+    MiniOptions options = {.model_path = argv[1], .context = atoi(argv[2]),
+        .max_tokens = atoi(argv[3]), .seed = 42, .greedy = true, .quiet_backend = true};
     const char *error = NULL;
     engine = api->open(&options, &cancel, &error);
     if (!engine) {
         fprintf(stderr, "%s\n", error ? error : "open failed");
         return 1;
     }
-    MiniSetProgress *set = dlsym(module, "mini_engine_progress");
-    if (set) (*set)(engine, progress, NULL);
-    if (strstr(argv[1], "/lfm.so") && api->status(engine).threads == 4)
-        pin_lfm_threads();
+    mini_engine_progress(engine, progress, NULL);
     const char *topics[] = {"rainbows", "ocean tides", "volcanoes", "glaciers",
         "coral reefs", "solar eclipses", "auroras", "thunderstorms", "geysers",
         "desert dunes", "tropical cyclones", "ocean currents", "caves", "clouds",
@@ -50,7 +43,7 @@ int main(int argc, char **argv) {
         "seasons", "forest ecosystems", "wind patterns", "fossils", "ocean waves",
         "mountain ranges", "lakes"};
     fprintf(stderr, "turn,context,tokens,first_token,pre_s,pre_cpu_pct,decode_s,decode_cpu_pct,cpu_ms_token,rate,idle_pct,threads,rss_mib,display_pct,reset\n");
-    for (int i = 0; i <= atoi(argv[5]); i++) {
+    for (int i = 0; i <= atoi(argv[4]); i++) {
         char prompt[512];
         snprintf(prompt, sizeof prompt, "Write a detailed 600-word science article for students about %s. Explain the mechanisms with examples.", topics[i % (sizeof topics / sizeof *topics)]);
         first_token = 0;

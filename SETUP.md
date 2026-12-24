@@ -2,36 +2,35 @@
 
 Run `./cpu-inference` to open [the local chat](http://127.0.0.1:8765). Use `--port 9000` to change ports or `--no-browser` to skip automatic launch. Ctrl+C stops the server. Closing the tab leaves it running.
 
-Use one tab. Select a model before sending a message. The selector starts empty. Enter sends, Shift+Enter adds a line, and the square stops generation. New chat clears the conversation and resets context at the next prompt. Unload also frees the model and clears the selector. Reloading starts a new session. The History sidebar stores conversations and metrics in this browser’s local storage for the current host and port. Use the trash icon to delete a chat. Clearing site data removes all history. Reopening sends recent complete turns (up to 60 KB, subject to model context limits). Native modules receive a text transcript after reset. The generic server receives chat messages. Markdown uses the bundled markdown-it library with raw HTML and images disabled.
+Use one tab. Select a model before sending a message. The selector starts empty. Enter sends, Shift+Enter adds a line, and the square stops generation. New chat clears the conversation and resets context at the next prompt. Unload also frees the model and clears the selector. Reloading starts a new session. The History sidebar stores conversations and metrics in this browser’s local storage for the current host and port. Use the trash icon to delete a chat. Clearing site data removes all history. Reopening sends recent complete turns (up to 60 KB, subject to model context limits). The worker receives a text transcript after reset. Markdown uses the bundled markdown-it library with raw HTML and images disabled.
 
 ## Models
 
-The folder button opens a native dialog on the server desktop. Only open trusted GGUF files. The app reads the architecture from the first MiB of metadata and selects a module. Quantization, tensor layout and tokenizer support depend on the native module. Keep numbered shards together. Selecting any shard opens the first one.
+The folder button opens a native dialog on the server desktop. Only open trusted GGUF files. The app reads the architecture from the first MiB of metadata and selects a model family. The C loader validates the expected tensor layout for the supported model variants. Keep numbered shards together. Selecting any shard opens the first one.
 
 The library stores paths and favorites in `$XDG_CONFIG_HOME/cpu-inference/models.json` (normally `~/.config/cpu-inference/models.json`). The default models start starred. Only favorites appear in the dropdown. Unstarring keeps the current model active and its path available for history. Open the file again to reselect it. Default entries appear automatically when present under `~/Documents/Autres/IA-models` or `CPU_MODELS`. Benchmarks use these default paths.
 
-| Architecture | Module | Default file |
-| --- | --- | --- |
-| lfm3 | lfm.so | LFM3-1.7B-Q4_K_M.gguf |
-| minicpm5_moe | cpm.so | MiniCPM5-15B-A2.5B-Q6_K.gguf |
-| qwen4exp | qwen.so | Qwen4-35B-A3B/Qwen4-35B-A3B-UD-IQ3_XXS-00001-of-00002.gguf |
+| Architecture | Default file |
+| --- | --- |
+| lfm3 | LFM3-1.7B-Q4_K_M.gguf |
+| minicpm5_moe | MiniCPM5-15B-A2.5B-Q6_K.gguf |
+| qwen4exp | Qwen4-35B-A3B/Qwen4-35B-A3B-UD-IQ3_XXS-00001-of-00002.gguf |
 
-## Other GGUF files
+Use the folder button for LFM3-1.7B-Uncensored-AD-Q4_K_M.gguf. The Qwen4 file ending in 00002-of-00002.gguf must be in the same directory as the first shard. Other architectures, including Bonsai, are unsupported. There is no generic fallback process.
 
-Unknown architectures and missing native modules use a local llama-server on a temporary loopback port with a random API key. Loading starts on the first prompt. The launcher copies the local ik_llama build and libraries into `build/generic/` when available. Alternatively set `CPU_LLAMA_SERVER` to an absolute path to a compatible executable. The default generic context is 8,192 tokens.
+## Build and runtime
 
-The generic backend was tested with Ternary Bonsai 2B PQ2_0. It reports wall time to the first streamed text after loading. Live counts approximate tokens using chunks. Final counts and speed use server usage and timings when available. Stop terminates the generic process.
+The launcher runs `make -s build/cpu-worker` and starts the Python 3 web server. The worker links the in-tree C sources directly. Linux supplies /proc, the C and math runtimes, and GCC's OpenMP runtime. No network access or other project checkout is needed to build or run inference. Use a recent GCC supporting _Float16 and GNU C11. The native build targets the local CPU, so run `make -B` after moving a build between machines. Never copy the build directory into a fresh checkout.
 
-## Runtime
+The first question loads the model. The worker maps GGUF files read-only, processes one conversation at a time and retains state across turns. Stopping generation discards partial state. LFM3 can generate up to 4,096 tokens per turn. The other models allow 1,024. Models can stop earlier and the remaining context can shorten a reply. Default capacities are 32,000 tokens for LFM3 and MiniCPM5 and 16,384 for Qwen4. Set `MINI_CONTEXT` to 128–32,768 to override the capacity. A long prompt needs room for the system and chat framing tokens.
 
-Linux needs /proc. The launcher copies missing shared libraries once. Local binaries are excluded from Git. Stop the server before replacing a library in `build/`. One model loads on the first question and retains context. Each module supplies the CPU kernels, chat template and sampling. Native LFM3 can generate up to 4,096 tokens per turn. Other backends allow 1,024. Models can stop earlier and the remaining context can shorten a reply. LFM3 and MiniCPM5 default to 32,000 context tokens. Set `MINI_CONTEXT` to 128–32,768 to override context size.
+The launcher asks OpenMP to place four threads on separate cores. Set `CPU_NO_PIN=1` for standard scheduling. LFM3 uses low-temperature sampling for direct answers. The benchmark, MiniCPM5 and Qwen4 use greedy decoding. LFM3 chat permits a reasoning prefix of up to 96 tokens before each answer. It adds latency and consumes context. Use `MINI_LFM_DIRECT=1 ./cpu-inference` for direct answers. The benchmark defaults to direct answers for comparison with the archived runs.
 
-On four cores with two threads each, LFM3 pins threads to separate cores. Use `CPU_NO_PIN=1 ./cpu-inference` for standard Linux scheduling.
+The header reports system-wide CPU use and used / total RAM. Per-reply metrics show the worker's resident memory, CPU time divided by wall time (100% per logical CPU), context, token count, decode throughput and time through the first generated token, excluding model loading.
 
-The header shows system-wide CPU utilization (0–100%) and used / total RAM in GiB, sampled every second even when idle. Used RAM excludes memory Linux reports as available. The figures under each reply describe the inference process.
+## Tests
 
-The launcher requests direct answers from both native LFM3 models. This skips the hidden reasoning phase and can affect complex answers. Run `MINI_LFM_DIRECT=0 ./cpu-inference` to restore reasoning. This switch requires an LFM3ngine module with MINI_LFM_DIRECT support. After rebuilding the module, replace any older `build/lfm.so` while the server is stopped.
-
-Native metrics include throughput, tokens, context and time to first token (TTFT), excluding loading and rendering. Qwen4 also reports prompt progress. RAM is worker resident memory in MiB. CPU is worker processor time divided by wall time, with 100% per logical CPU.
-
-Run `node tests/chat.cjs` with Node.js, playwright-core and Chrome (override with `CHROME`) to check all three models, streaming metrics, stopping, resetting and unloading.
+- `make test` checks the quantized kernels without weights.
+- `python3 tests/quality.py lfm ad cpm qwen` runs four short prompts per model, including a follow-up.
+- `python3 tests/duration.py lfm ad cpm qwen --context 4096 --tokens 48 --turns 1` records two turns per model.
+- `node tests/chat.cjs` and `node tests/history.cjs` use Node.js, playwright-core and Chrome (override with `CHROME`). These optional browser tests require local weights.

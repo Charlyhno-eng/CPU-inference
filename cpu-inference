@@ -1,28 +1,8 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")"
-mkdir -p build
-install_module() {
-    if [ ! -f "build/$1.so" ]; then
-        [ -f "../$2/build/$2-engine.so" ] || return 0
-        cp "../$2/build/$2-engine.so" "build/$1.so.tmp"
-        mv "build/$1.so.tmp" "build/$1.so"
-    fi
-}
-install_module lfm LFM3ngine
-install_module cpm CPM3ngine
-install_module qwen qwen4-35b-on-cpu
-generic="../1.OSEF/ik_llama-web-search/build"
-if [ ! -x build/generic/llama-server ] && [ -x "$generic/bin/llama-server" ]; then
-    mkdir -p build/generic
-    cp "$generic/src/libllama.so" "$generic/ggml/src/libggml.so" "$generic/examples/mtmd/libmtmd.so" "$generic/bin/llama-server" build/generic/
+make -s build/cpu-worker
+if [ -z "${CPU_NO_PIN:-}" ]; then
+    export OMP_PLACES="${OMP_PLACES:-cores}" OMP_PROC_BIND="${OMP_PROC_BIND:-close}"
 fi
-for file in native/*; do
-    if [ ! -x build/worker ] || [ "$file" -nt build/worker ]; then
-        cc -std=gnu11 -O3 -Wall -Wextra native/worker.c -ldl -o build/worker.tmp
-        mv build/worker.tmp build/worker
-        break
-    fi
-done
-export MINI_LFM_DIRECT="${MINI_LFM_DIRECT-1}"
 exec python3 server.py "$@"

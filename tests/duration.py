@@ -1,12 +1,14 @@
 """Run one continuing conversation per model, with the first turn as warm-up."""
 import argparse
 import csv
+import os
 import subprocess
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from server import ROOT, MODELS, FILES
+FILES = {**FILES, 'ad': 'LFM3-1.7B-Uncensored-AD-Q4_K_M.gguf'}
 
 
 def summarize(path):
@@ -31,6 +33,7 @@ parser.add_argument('models', nargs='*')
 parser.add_argument('--report', nargs='+', type=Path)
 parser.add_argument('--tokens', type=int, default=128)
 parser.add_argument('--turns', type=int, default=9)
+parser.add_argument('--context', type=int, default=None)
 parser.add_argument('--out', type=Path, default=ROOT / 'build')
 args = parser.parse_args()
 if args.report:
@@ -39,18 +42,19 @@ if args.report:
         summarize(report)
     sys.exit(0)
 if not args.models or not all(key in FILES for key in args.models):
-    parser.error('Choose from lfm, cpm, qwen')
-if not 3 <= args.turns or not 8 <= args.tokens <= 1024:
-    parser.error('At least 3 turns and between 8 and 1024 tokens')
+    parser.error('Choose from lfm, ad, cpm, qwen')
+if not 1 <= args.turns or not 8 <= args.tokens <= 1024:
+    parser.error('At least 1 turn and between 8 and 1024 tokens')
 args.out.mkdir(exist_ok=True, parents=True)
-binary = args.out / 'duration'
-subprocess.run(['cc', '-std=gnu11', '-O3', '-Wall', '-Wextra', ROOT / 'tests/duration.c',
-                '-ldl', '-o', binary], check=True)
+subprocess.run(['make', '-s', 'build/duration'], cwd=ROOT, check=True)
+os.environ.setdefault('OMP_PLACES', 'cores')
+os.environ.setdefault('OMP_PROC_BIND', 'close')
+binary = ROOT / 'build/duration'
 for key in args.models:
     path = args.out / f'{key}-{args.tokens}-{args.turns}.csv'
     print(path, flush=True)
     with path.open('w') as stream:
-        subprocess.run([binary.resolve(), ROOT / f'build/{key}.so', MODELS / FILES[key],
-                        '0' if key == 'qwen' else '32000', str(args.tokens), str(args.turns)],
+        subprocess.run([binary, MODELS / FILES[key],
+                        str(args.context or (16384 if key == 'qwen' else 32000)), str(args.tokens), str(args.turns)],
                        stdout=subprocess.DEVNULL, stderr=stream, check=True)
     summarize(path)

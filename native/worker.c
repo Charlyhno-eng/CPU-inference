@@ -1,61 +1,13 @@
 #define _GNU_SOURCE
 #include "engine.h"
-#include <dirent.h>
-#include <sched.h>
-#include <dlfcn.h>
+extern const MiniEngineApi mini_engine_api_v3;
+extern MiniSetProgress mini_engine_progress;
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
-
-// On four-core SMT systems, avoid migrating the four LFM3 threads between
-// physical cores. Respect pre-existing CPU restrictions and other topologies.
-static void pin_lfm_threads(void) {
-    cpu_set_t allowed;
-    if (getenv("CPU_NO_PIN") || sched_getaffinity(0, sizeof allowed, &allowed) ||
-        CPU_COUNT(&allowed) != 8) return;
-    int cores[4], count = 0;
-    for (int cpu = 0; cpu < CPU_SETSIZE; cpu++) {
-        if (!CPU_ISSET(cpu, &allowed)) continue;
-        char path[128];
-        snprintf(path, sizeof path, "/sys/devices/system/cpu/cpu%d/topology/thread_siblings_list", cpu);
-        FILE *f = fopen(path, "r");
-        if (!f) return;
-        int first, second;
-        char end;
-        int fields = fscanf(f, "%d,%d%c", &first, &second, &end);
-        fclose(f);
-        if (fields != 3 || end != '\n' || first < 0 || second >= CPU_SETSIZE ||
-            second <= first || !CPU_ISSET(first, &allowed) || !CPU_ISSET(second, &allowed)) return;
-        if (cpu == second) {
-            if (count == 4) return;
-            cores[count++] = cpu;
-        }
-    }
-    if (count != 4) return;
-
-    DIR *dir = opendir("/proc/self/task");
-    if (!dir) return;
-    int tids[5], n = 0;
-    struct dirent *entry;
-    while (n < 5 && (entry = readdir(dir))) {
-        int tid = atoi(entry->d_name);
-        if (tid > 0) tids[n++] = tid;
-    }
-    closedir(dir);
-    if (n != 4) return;
-    for (int i = 0; i < n; i++) {
-        cpu_set_t set;
-        CPU_ZERO(&set);
-        CPU_SET(cores[i], &set);
-        if (sched_setaffinity(tids[i], sizeof set, &set)) {
-            for (int j = 0; j < i; j++) sched_setaffinity(tids[j], sizeof allowed, &allowed);
-            return;
-        }
-    }
-}
 
 static atomic_bool cancel;
 static const MiniEngineApi *api;
@@ -176,13 +128,8 @@ int main(int argc, char **argv) {
     bool bench = argc == 5 && !strcmp(argv[4], "--compare");
     if (argc != 4 && !bench) return 2;
     signal(SIGUSR1, stop);
-    void *module = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
-    if (!module || !(api = dlsym(module, "mini_engine_api_v3"))) {
-        fprintf(stderr, "%s\n", dlerror());
-        return 1;
-    }
-    const char *name = strrchr(argv[1], '/');
-    bool lfm = !strcmp(name ? name + 1 : argv[1], "lfm.so");
+    api = &mini_engine_api_v3;
+    bool lfm = !strcmp(argv[1], "lfm");
     MiniOptions options = {.model_path = argv[2], .context = atoi(argv[3]),
         .max_tokens = lfm ? 4096 : 1024, .seed = UINT32_MAX, .quiet_backend = true};
     if (bench) {
@@ -201,14 +148,12 @@ int main(int argc, char **argv) {
         fprintf(stderr, "%s\n", error ? error : "Loading interrupted");
         return 1;
     }
-    MiniSetProgress *set = dlsym(module, "mini_engine_progress");
-    if (set) (*set)(engine, progress, NULL);
+    mini_engine_progress(engine, progress, NULL);
     if (bench) {
         int status = benchmark();
         api->close(engine);
         return status;
     }
-    if (lfm && api->status(engine).threads == 4) pin_lfm_threads();
     char question[MINI_QUESTION_BYTES];
     unsigned length;
     while (scanf("%u", &length) == 1 && getchar() == '\n' && length < sizeof question) {

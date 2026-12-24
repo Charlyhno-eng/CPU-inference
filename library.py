@@ -36,7 +36,9 @@ def identify(path):
                 raise ValueError(f"Missing shard {shard.name}")
             if n == 1:
                 path = shard
-    return path, ARCH.get(arch, "generic")
+    if arch not in ARCH:
+        raise ValueError("This native build supports LFM3, MiniCPM5 MoE and Qwen4Exp only.")
+    return path, ARCH[arch]
 
 
 def pick():

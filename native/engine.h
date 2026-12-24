@@ -1,4 +1,4 @@
-// Shared ABI of the three native modules (mini_engine_api_v3).
+// Interface shared by the chat worker and the benchmark.
 #ifndef MINI_ENGINE_H
 #define MINI_ENGINE_H
 

@@ -1,4 +1,6 @@
-# CPU inference over multiple turns
+# Historical CPU inference over multiple turns
+
+These figures describe the archived modules. See [the C rewrite comparison](../BENCHMARK.md) for the in-tree engine.
 
 December 23, 2026 · Intel Core i7-1195G7. LFM3 and MiniCPM5 used four threads, Qwen4 used five. CPU usage sums thread time and divides by elapsed time. 394% means 3.94 busy logical CPUs on average.
 

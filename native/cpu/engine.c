@@ -1,0 +1,252 @@
+#include "cpu.h"
+#include <sys/mman.h>
+#include <time.h>
+Model *model;
+static void release(Model *m) {
+    for (int i = 0; i < 2; i++)
+        if (m->map[i])
+            munmap(m->map[i], m->size[i]);
+    for (int j = 0; j < TABLE; j++) {
+        if (m->vocab)
+            free(m->vocab[j].s);
+        if (m->merges)
+            free(m->merges[j].s);
+    }
+    if (m->piece)
+        for (int j = 0; j < m->nv; j++)
+            free(m->piece[j]);
+    for (int j = 0; j < 40; j++) {
+        free(m->layers[j].kv);
+        free(m->layers[j].pool);
+        free(m->layers[j].state);
+        free(m->layers[j].conv);
+    }
+    free(m->piece);
+    free(m->vocab);
+    free(m->merges);
+    free(m->ple);
+    free(m->logits);
+    free(m);
+    M = NULL;
+}
+static void reset(Model *m) {
+    m->prev[0] = m->prev[1] = 248044;
+    m->pending = -1;
+    m->recent_count = m->cursor = 0;
+    m->pos = 0;
+    if (m->ple)
+        memset(m->ple, 0, 10 * 4 * D * sizeof(float));
+    for (int j = 0; j < 40; j++) {
+        Layer *l = m->layers + j;
+        if (l->state)
+            memset(l->state, 0, 32 * 128 * 128 * sizeof(float));
+        if (l->conv)
+            memset(l->conv, 0, 8192 * 4 * sizeof(float));
+    }
+}
+static Model *open_model(const MiniOptions *opt, atomic_bool *cancel, const char **err) {
+    *err = "Unsupported, incomplete or unreadable GGUF";
+    M = calloc(1, sizeof(Model));
+    if (!M)
+        return NULL;
+    if (setjmp(M->fail)) {
+        release(M);
+        return NULL;
+    }
+    M->opt = *opt;
+    if (M->opt.seed == UINT32_MAX)
+        M->opt.seed = (uint32_t)time(NULL);
+    load_model(opt->model_path, 0);
+    bool q = M->arch == QWEN, l = M->arch == LFM;
+    if (q) {
+        char path[4096];
+        snprintf(path, sizeof path, "%s", opt->model_path);
+        char *s = strstr(path, "-00001-of-00002.");
+        REQUIRE(s);
+        s[5] = '2';
+        load_model(path, 1);
+        for (int j = 0; j < 16; j++)
+            REQUIRE(M->mod[j] && M->offset[j] < 160003584 && M->mod[j] <= 160003584 - M->offset[j]);
+        M->ple = calloc(10 * 4 * D, 4);
+        REQUIRE(M->ple);
+    }
+    REQUIRE(M->vocab && M->merges && M->arch && M->nt == (q ? 912 : l ? 287 : 418));
+    REQUIRE(M->nv == tensor(-1, "token_embd.weight")->m);
+    validate_layout();
+    M->logits = calloc(M->nv, 4);
+    REQUIRE(M->logits);
+    if (!M->opt.context)
+        M->opt.context = q ? 16384 : 32000;
+    REQUIRE(M->opt.context >= 128 && M->opt.context <= 32768);
+    for (int i = 0; i < (q ? 40 : l ? 24 : 28); i++) {
+        Layer *a = M->layers + i;
+        if (q ? i % 4 != 3 : l && (i == 0 || i % 2)) {
+            a->conv = calloc(8192 * 4, 4);
+            REQUIRE(a->conv);
+            if (q) {
+                a->state = calloc(32 * 128 * 128, 4);
+                REQUIRE(a->state);
+            }
+        } else {
+            a->kv = calloc((size_t)(l && i % 4 == 0 ? 256 : M->opt.context) *
+                               (M->arch == CPM ? 512 : 1024),
+                           4);
+            REQUIRE(a->kv);
+            if (q) {
+                a->pool = calloc(((M->opt.context + 3) / 4) * 128, 4);
+                REQUIRE(a->pool);
+            }
+        }
+    }
+    REQUIRE(!atomic_load(cancel));
+    M->opt.threads = opt->threads ? opt->threads : 4;
+    omp_set_num_threads(M->opt.threads);
+#pragma omp parallel
+    {
+        (void)omp_get_thread_num();
+    }
+    reset(M);
+    *err = NULL;
+    return M;
+}
+static void on_progress(Model *m, MiniProgress f, void *data) {
+    m->progress = f;
+    m->data = data;
+}
+static MiniEngineStatus status(const Model *m) {
+    return (MiniEngineStatus){m->pos, m->opt.context, m->opt.threads, false};
+}
+static bool reason(void) {
+    const char *direct = getenv("MINI_LFM_DIRECT");
+    // Keep the direct mode for benchmarks. In chat the bounded prefix
+    // improves instruction following, at the cost of first-token latency.
+    return M->arch == LFM && (direct ? !strcmp(direct, "0") : !M->opt.greedy);
+}
+
+static int prompt(const char *text, int *ids, bool fresh) {
+    int n = 0, start = special("<|im_start|>"), end = special("<|im_end|>");
+    if (fresh) {
+        if (M->arch == LFM)
+            ids[n++] = 124894;
+        if (M->arch == CPM)
+            ids[n++] = 0;
+        if (M->arch == QWEN) {
+            ids[n++] = start;
+            n += encode("system\nReasoning effort is set to off.", ids + n);
+            ids[n++] = end;
+            n += encode("\n", ids + n);
+        }
+        ids[n++] = start;
+        n += encode(
+            M->arch == LFM
+                ? "system\nRéponds dans la langue du dernier message, sauf demande contraire. Si "
+                  "la question est en français, réponds en français. Respecte le contexte, le "
+                  "format et la longueur demandés. Vérifie ton raisonnement. Sois bref pour une "
+                  "question simple. Sinon, explique avec un exemple concret. Utilise Markdown si "
+                  "utile. Évite les répétitions et les conjectures."
+                : "system\nRespond in the language of the latest user message, even if it contains "
+                  "foreign terms. French questions get French answers, Spanish questions get "
+                  "Spanish answers, and so on. Follow explicit requests for a different language. "
+                  "Give complete, accurate answers. Develop complex answers in Markdown. Keep "
+                  "simple answers brief. Follow the requested length. Read typos in context. "
+                  "Acknowledge receipt briefly when asked.",
+            ids + n);
+    } else if (M->pending >= 0)
+        ids[n++] = M->pending;
+    ids[n++] = end;
+    n += encode("\n", ids + n);
+    ids[n++] = start;
+    n += encode("user\n", ids + n);
+    n += encode(text, ids + n);
+    ids[n++] = end;
+    n += encode("\n", ids + n);
+    ids[n++] = start;
+    n += encode("assistant\n", ids + n);
+    {
+        ids[n++] = special("<think>");
+        if (M->arch == CPM)
+            n += encode("\n\n", ids + n);
+        if (!reason())
+            ids[n++] = special("</think>");
+        if (M->arch == CPM)
+            n += encode("\n\n", ids + n);
+    }
+    return n;
+}
+static MiniResult generate(Model *m, const char *text, atomic_bool *cancel, MiniOutput output,
+                           void *data) {
+    M = m;
+    MiniResult res = {0};
+    int ids[MINI_QUESTION_BYTES + 1024];
+    if (setjmp(m->fail)) {
+        reset(m);
+        return (MiniResult){.error = "Incompatible model"};
+    }
+    REQUIRE(strlen(text) < MINI_QUESTION_BYTES);
+    double start = omp_get_wtime();
+    int n = prompt(text, ids, !m->pos);
+    if (m->pos && m->pos + n + 32 >= m->opt.context) {
+        reset(m);
+        res.context_reset = true;
+        n = prompt(text, ids, true);
+    }
+    if (n + m->pos >= m->opt.context)
+        return (MiniResult){.error = "Prompt exceeds context"};
+    int end = special("<|im_end|>");
+    for (int j = 0; j < n;) {
+        int count = n - j < 16 ? n - j : 16;
+        forward(ids + j, count, j + count == n, cancel);
+        j += count;
+        if (atomic_load(cancel))
+            goto stopped;
+        if (m->progress && j < n)
+            m->progress(j, n, omp_get_wtime() - start, m->data);
+    }
+    // A direct response already has a closed reasoning block. In optional
+    // reasoning mode keep its bounded prefix out of the visible text stream.
+    int begin_think = special("<think>"), end_think = special("</think>");
+    if (reason()) {
+        int room = m->opt.context - m->pos - 1;
+        int budget = room < 96 ? room : 96;
+        for (int j = 0; j <= budget; j++) {
+            int next = j == budget ? end_think : choose(m);
+            if (next == end || next == 124895)
+                next = end_think;
+            forward(&next, 1, true, cancel);
+            if (atomic_load(cancel))
+                goto stopped;
+            if (next == end_think)
+                break;
+        }
+    }
+    m->pending = -1;
+    for (int j = 0; j < m->opt.max_tokens; j++) {
+        m->logits[begin_think] = m->logits[end_think] = -1e30f;
+        int best = choose(m);
+        if (best == end || (m->arch == CPM && best == 1) || (m->arch == LFM && best == 124895) ||
+            (m->arch == QWEN && best == 248044))
+            return res;
+        double now = omp_get_wtime() - start;
+        if (!j)
+            res.stats.first_seconds = now;
+        res.stats.tokens = j + 1;
+        res.stats.tokens_per_second = j ? j / (now - res.stats.first_seconds) : 0;
+        output(m->piece[best], strlen(m->piece[best]), res.stats, data);
+        if (j + 1 == m->opt.max_tokens || m->pos >= m->opt.context) {
+            m->pending = best;
+            res.status = MINI_LIMIT;
+            return res;
+        }
+        forward(&best, 1, true, cancel);
+        if (atomic_load(cancel))
+            goto stopped;
+    }
+    return res;
+stopped:
+    reset(m);
+    res.context_reset = true;
+    res.status = MINI_STOPPED;
+    return res;
+}
+const MiniEngineApi mini_engine_api_v3 = {open_model, release, reset, status, generate};
+MiniSetProgress mini_engine_progress = on_progress;

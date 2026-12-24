@@ -1,4 +1,3 @@
-from generic import Generic
 from library import Library, identify
 import argparse
 import json
@@ -24,14 +23,10 @@ class Engine:
     def __init__(self):
         self.lock = threading.Lock()
         self.process = None
-        self.generic = None
         self.owner = None
         self.active = None
 
     def close(self):
-        if self.generic:
-            self.generic.close()
-            self.generic = None
         p, self.process = self.process, None
         self.owner = None
         if p:
@@ -48,26 +43,18 @@ class Engine:
 
     def generate(self, model, session, question, history):
         path, backend = identify(library.paths[model])
-        if not (ROOT / f"build/{backend}.so").exists():
-            backend = "generic"
-        proc = self.generic.proc if self.generic else self.process
+        proc = self.process
         if proc and (proc.poll() is not None or self.owner[0] != model):
             self.close()
-        if not self.generic and not self.process:
+        if not self.process:
             context = os.getenv("MINI_CONTEXT", "")
             if not (context.isascii() and context.isdigit() and len(context) <= 5
                     and 128 <= int(context) <= 32768):
-                context = "8192" if backend == "generic" else "0" if backend == "qwen" else "32000"
-            if backend == "generic":
-                self.generic = Generic(path, context)
-            else:
-                self.process = subprocess.Popen(
-                    [ROOT / "build/worker", ROOT / f"build/{backend}.so", path, context],
-                    stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+                context = "0" if backend == "qwen" else "32000"
+            self.process = subprocess.Popen(
+                [ROOT / "build/cpu-worker", backend, path, context],
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE)
         previous, self.owner = self.owner, (model, session)
-        if self.generic:
-            yield from self.generic.generate(history, question)
-            return
         p = self.process
         if previous and previous != self.owner:
             p.stdin.write(b"0\n")
@@ -142,9 +129,7 @@ class Handler(BaseHTTPRequestHandler):
             if self.path == "/stop":
                 p = engine.process
                 if engine.active == session:
-                    if engine.generic:
-                        engine.generic.stop()
-                    elif p:
+                    if p:
                         p.send_signal(signal.SIGUSR1)
                 return self.headers_for("text/plain")
             if self.path == "/chat":
