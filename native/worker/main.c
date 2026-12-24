@@ -4,11 +4,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <time.h>
-#include <unistd.h>
 
 static atomic_bool cancel;
-static const MiniEngineApi *api;
 static MiniEngine *engine;
 static Stream stream;
 
@@ -31,10 +28,10 @@ static int benchmark(void) {
     const char *prompt = "Explain how a rainbow forms and why the colors appear in order.";
     const char *order = "WABBA";
     for (int i = 0; order[i]; i++) {
-        api->reset(engine);
+        mini_engine_reset(engine);
         stream_begin(&stream);
         bool web = order[i] == 'B';
-        MiniResult r = api->generate(engine, prompt, &cancel, web ? stream_output : direct, &stream);
+        MiniResult r = mini_engine_generate(engine, prompt, &cancel, web ? stream_output : direct, &stream);
         if (r.error || !r.stats.tokens) return 1;
         if (web) stream_finish(&stream, &r);
         fprintf(stderr, "%c %d tokens %.2f tok/s TTFT %.2f s\n", order[i],
@@ -48,10 +45,9 @@ int main(int argc, char **argv) {
     bool prepare = argc == 5 && !strcmp(argv[4], "--prepare");
     if (argc != 4 && !bench && !prepare) return 2;
     signal(SIGUSR1, stop);
-    api = &mini_engine_api_v3;
     bool lfm = !strcmp(argv[1], "lfm");
     MiniOptions options = {.model_path = argv[2], .context = atoi(argv[3]),
-        .max_tokens = lfm ? 4096 : 1024, .seed = UINT32_MAX, .quiet_backend = true,
+        .max_tokens = lfm ? 4096 : 1024, .seed = UINT32_MAX,
         .prepare_prompt = prepare};
     if (bench) {
         options.greedy = true;
@@ -59,7 +55,7 @@ int main(int argc, char **argv) {
         options.max_tokens = 48;
     }
     const char *error = NULL;
-    engine = api->open(&options, &cancel, &error);
+    engine = mini_engine_open(&options, &cancel, &error);
     if (!engine) {
         if (atomic_load(&cancel)) {
             puts("{\"done\":true,\"cancelled\":true}");
@@ -72,7 +68,7 @@ int main(int argc, char **argv) {
     mini_engine_progress(engine, stream_progress, &stream);
     if (bench) {
         int status = benchmark();
-        api->close(engine);
+        mini_engine_close(engine);
         return status;
     }
     char question[MINI_QUESTION_BYTES];
@@ -81,14 +77,14 @@ int main(int argc, char **argv) {
         if (fread(question, 1, length, stdin) != length) break;
         question[length] = 0;
         if (!length) {
-            api->reset(engine);
+            mini_engine_reset(engine);
             continue;
         }
         stream_begin(&stream);
-        MiniResult result = api->generate(engine, question, &cancel, stream_output, &stream);
+        MiniResult result = mini_engine_generate(engine, question, &cancel, stream_output, &stream);
         atomic_store(&cancel, false);
         stream_finish(&stream, &result);
     }
-    api->close(engine);
+    mini_engine_close(engine);
     return 0;
 }

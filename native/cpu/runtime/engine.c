@@ -7,7 +7,7 @@
 #include <sys/mman.h>
 #include <time.h>
 Model *model;
-static void release(Model *m) {
+void mini_engine_close(Model *m) {
     for (int j = 0; j < m->nt; j++) {
         free(m->tensors[j].packed);
         free(m->tensors[j].compact);
@@ -65,7 +65,7 @@ static size_t prefix_state(Model *m, int length, float *snapshot, bool restore) 
     return size;
 }
 
-static void reset(Model *m) {
+void mini_engine_reset(Model *m) {
     m->prev[0] = m->prev[1] = 248044;
     m->pending = -1;
     m->recent_count = m->cursor = 0;
@@ -92,13 +92,13 @@ static void reset(Model *m) {
 }
 static int prompt(const char *text, int *ids, bool fresh);
 
-static Model *open_model(const MiniOptions *opt, atomic_bool *cancel, const char **err) {
+Model *mini_engine_open(const MiniOptions *opt, atomic_bool *cancel, const char **err) {
     *err = "Unsupported, incomplete or unreadable GGUF";
     M = calloc(1, sizeof(Model));
     if (!M)
         return NULL;
     if (setjmp(M->fail)) {
-        release(M);
+        mini_engine_close(M);
         return NULL;
     }
     M->opt = *opt;
@@ -172,7 +172,7 @@ static Model *open_model(const MiniOptions *opt, atomic_bool *cancel, const char
     {
         (void)omp_get_thread_num();
     }
-    reset(M);
+    mini_engine_reset(M);
     if (opt->prepare_prompt && M->arch != DORY) {
         // Only complete system blocks are known at model selection. Leave
         // the tail for generate so the batch boundaries remain identical.
@@ -199,12 +199,12 @@ static Model *open_model(const MiniOptions *opt, atomic_bool *cancel, const char
     *err = NULL;
     return M;
 }
-static void on_progress(Model *m, MiniProgress f, void *data) {
+void mini_engine_progress(Model *m, MiniProgress f, void *data) {
     m->progress = f;
     m->data = data;
 }
-static MiniEngineStatus status(const Model *m) {
-    return (MiniEngineStatus){m->pos, m->opt.context, m->opt.threads, false};
+MiniEngineStatus mini_engine_status(const Model *m) {
+    return (MiniEngineStatus){m->pos, m->opt.context, m->opt.threads};
 }
 static bool reason(void) {
     const char *direct = getenv("MINI_LFM_DIRECT");
@@ -265,13 +265,13 @@ static int prompt(const char *text, int *ids, bool fresh) {
     }
     return n;
 }
-static MiniResult generate(Model *m, const char *text, atomic_bool *cancel, MiniOutput output,
+MiniResult mini_engine_generate(Model *m, const char *text, atomic_bool *cancel, MiniOutput output,
                            void *data) {
     M = m;
     MiniResult res = {0};
     int ids[MINI_QUESTION_BYTES + 1024];
     if (setjmp(m->fail)) {
-        reset(m);
+        mini_engine_reset(m);
         return (MiniResult){.error = "Incompatible model"};
     }
     REQUIRE(strlen(text) < MINI_QUESTION_BYTES);
@@ -279,7 +279,7 @@ static MiniResult generate(Model *m, const char *text, atomic_bool *cancel, Mini
     int skip = m->prepared;
     int n = prompt(text, ids, !m->pos || skip) - skip;
     if (!skip && m->pos && m->pos + n + 32 >= m->opt.context) {
-        reset(m);
+        mini_engine_reset(m);
         res.context_reset = true;
         skip = m->prepared;
         n = prompt(text, ids, true) - skip;
@@ -338,10 +338,8 @@ static MiniResult generate(Model *m, const char *text, atomic_bool *cancel, Mini
     }
     return res;
 stopped:
-    reset(m);
+    mini_engine_reset(m);
     res.context_reset = true;
     res.status = MINI_STOPPED;
     return res;
 }
-const MiniEngineApi mini_engine_api_v3 = {open_model, release, reset, status, generate};
-MiniSetProgress mini_engine_progress = on_progress;

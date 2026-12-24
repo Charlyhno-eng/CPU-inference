@@ -13,12 +13,11 @@ typedef struct MiniEngine MiniEngine;
 
 typedef struct {
     const char *model_path;
-    int threads; // Zero selects a thread count for the available cores.
+    int threads; // Zero selects a thread count of four.
     int context;
     int max_tokens;
     uint32_t seed;
     bool greedy;
-    bool quiet_backend;
     bool prepare_prompt;
 } MiniOptions;
 
@@ -45,23 +44,17 @@ typedef struct {
     int used_tokens;
     int context;
     int threads;
-    bool q8_cache;
 } MiniEngineStatus;
 
 typedef void (*MiniOutput)(const char *bytes, size_t length, MiniStats stats, void *data);
 
 typedef void (*MiniProgress)(int processed, int total, double seconds, void *data);
-typedef void (*MiniSetProgress)(MiniEngine *, MiniProgress, void *);
 
-typedef struct {
-    MiniEngine *(*open)(const MiniOptions *, atomic_bool *, const char **);
-    void (*close)(MiniEngine *);
-    void (*reset)(MiniEngine *);
-    MiniEngineStatus (*status)(const MiniEngine *);
-    MiniResult (*generate)(MiniEngine *, const char *, atomic_bool *, MiniOutput, void *);
-} MiniEngineApi;
-
-extern const MiniEngineApi mini_engine_api_v3;
-extern MiniSetProgress mini_engine_progress;
+MiniEngine *mini_engine_open(const MiniOptions *, atomic_bool *, const char **);
+void mini_engine_close(MiniEngine *);
+void mini_engine_reset(MiniEngine *);
+void mini_engine_progress(MiniEngine *, MiniProgress, void *);
+MiniEngineStatus mini_engine_status(const MiniEngine *);
+MiniResult mini_engine_generate(MiniEngine *, const char *, atomic_bool *, MiniOutput, void *);
 
 #endif

@@ -20,7 +20,6 @@ static void collect(const char *p, size_t n, MiniStats stats, void *data) {
 
 int main(int argc, char **argv) {
     if (argc != 2) return 2;
-    const MiniEngineApi *api = &mini_engine_api_v3;
     MiniOptions opt = {.model_path = argv[1], .context = 512, .max_tokens = 12,
                        .greedy = true, .seed = 42};
     atomic_bool cancel = false;
@@ -28,18 +27,18 @@ int main(int argc, char **argv) {
     for (int prepared = 0; prepared <= 1; prepared++) {
         const char *error = NULL;
         opt.prepare_prompt = prepared;
-        MiniEngine *m = api->open(&opt, &cancel, &error);
+        MiniEngine *m = mini_engine_open(&opt, &cancel, &error);
         if (!m) {
             fprintf(stderr, "%s\n", error);
             return 1;
         }
-        int prefix = api->status(m).used_tokens;
+        int prefix = mini_engine_status(m).used_tokens;
         if ((prepared && (!prefix || prefix % 16)) || (!prepared && prefix))
             return 1;
         for (int turn = 0; turn <= prepared; turn++) {
             Answer a = {0};
-            MiniResult r = api->generate(m, "Explain how a rainbow forms.", &cancel, collect, &a);
-            a.pos = api->status(m).used_tokens;
+            MiniResult r = mini_engine_generate(m, "Explain how a rainbow forms.", &cancel, collect, &a);
+            a.pos = mini_engine_status(m).used_tokens;
             if (r.error || !a.size || a.size > sizeof a.text)
                 return 1;
             if (!prepared)
@@ -57,16 +56,16 @@ int main(int argc, char **argv) {
                     for (int j = 0; j < 200; j++)
                         memcpy(long_text + 2 * j, " b", 2);
                     long_text[400] = 0;
-                    r = api->generate(m, long_text, &cancel, collect, &a);
-                    if (r.error || api->status(m).used_tokens <= 256)
+                    r = mini_engine_generate(m, long_text, &cancel, collect, &a);
+                    if (r.error || mini_engine_status(m).used_tokens <= 256)
                         return 1;
                 }
-                api->reset(m);
-                if (api->status(m).used_tokens != prefix)
+                mini_engine_reset(m);
+                if (mini_engine_status(m).used_tokens != prefix)
                     return 1;
             }
         }
-        api->close(m);
+        mini_engine_close(m);
     }
     puts("Prefix reuse passed");
 }

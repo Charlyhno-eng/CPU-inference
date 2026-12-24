@@ -20,6 +20,21 @@ FILES = {
 LIBRARY_ROUTES = {"/models", "/browse", "/favorite", "/remove"}
 
 
+def worker_command(backend, path, context=""):
+    if not (context.isascii() and context.isdigit() and len(context) <= 5
+            and 128 <= int(context) <= 32768):
+        context = "0" if backend == "qwen" else "32000"
+    return [ROOT / "build/cpu-worker", backend, path, context]
+
+
+def compare():
+    print("W = warm-up, A = direct output, B = CPU inference stream", flush=True)
+    for key in ("qwen", "cpm", "lfm", "dory"):
+        print(key, flush=True)
+        command = worker_command(key, MODELS / FILES[key])
+        subprocess.run([*command, "--compare"], stdout=subprocess.DEVNULL, check=True)
+
+
 class Engine:
     def __init__(self):
         self.lock = threading.Lock()
@@ -50,11 +65,7 @@ class Engine:
             self.close()
         if not self.process:
             path, backend = identify(library.paths[model])
-            context = os.getenv("MINI_CONTEXT", "")
-            if not (context.isascii() and context.isdigit() and len(context) <= 5
-                    and 128 <= int(context) <= 32768):
-                context = "0" if backend == "qwen" else "32000"
-            command = [ROOT / "build/cpu-worker", backend, path, context]
+            command = worker_command(backend, path, os.getenv("MINI_CONTEXT", ""))
             if background:
                 command.append("--prepare")
             self.process = subprocess.Popen(
@@ -69,7 +80,7 @@ class Engine:
         if previous and previous != self.owner:
             p.stdin.write(b"0\n")
         if previous != self.owner and history:
-            # The native ABI accepts a single user message after a reset.
+            # The worker accepts a single user message after a reset.
             prefix = b""
             for turn in reversed(history):
                 part = f"User: {turn['user']}\nAssistant: {turn['assistant']}\n".encode()
@@ -204,8 +215,7 @@ if __name__ == "__main__":
     parser.add_argument("--port", type=int, default=8765)
     args = parser.parse_args()
     if args.compare:
-        from compare import compare
-        compare(ROOT, MODELS, FILES)
+        compare()
         raise SystemExit
     library = Library(MODELS, FILES)
     with ThreadingHTTPServer(("127.0.0.1", args.port), Handler) as server:

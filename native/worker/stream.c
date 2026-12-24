@@ -30,7 +30,7 @@ static void emit(Stream *s, const char *bytes, size_t length, MiniStats stats, c
     // A fast first token can arrive before the periodic sample. Never reuse
     // the CPU percentage from the pause between two questions.
     resources(s, result != NULL || s->last_emit == 0);
-    MiniEngineStatus status = mini_engine_api_v3.status(s->engine);
+    MiniEngineStatus status = mini_engine_status(s->engine);
     printf("{\"tokens\":%d,\"rate\":%.2f,\"ttft\":%.2f,\"used\":%d,\"context\":%d,"
            "\"ram\":%.1f,\"cpu\":%.0f,\"hex\":\"", stats.tokens, stats.tokens_per_second,
            stats.first_seconds, status.used_tokens, status.context, s->rss, s->percent);

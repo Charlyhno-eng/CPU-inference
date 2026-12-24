@@ -28,11 +28,10 @@ static void measure(const char *p, size_t n, MiniStats stats, void *data) {
 int main(int argc, char **argv) {
     if (argc != 5) return 2;
     atomic_bool cancel = false;
-    const MiniEngineApi *api = &mini_engine_api_v3;
     MiniOptions options = {.model_path = argv[1], .context = atoi(argv[2]),
-        .max_tokens = atoi(argv[3]), .seed = 42, .greedy = true, .quiet_backend = true};
+        .max_tokens = atoi(argv[3]), .seed = 42, .greedy = true};
     const char *error = NULL;
-    MiniEngine *engine = api->open(&options, &cancel, &error);
+    MiniEngine *engine = mini_engine_open(&options, &cancel, &error);
     if (!engine) {
         fprintf(stderr, "%s\n", error ? error : "open failed");
         return 1;
@@ -52,14 +51,14 @@ int main(int argc, char **argv) {
         first_token = 0;
         stream_begin(&stream);
         Sample start = sample();
-        MiniResult r = api->generate(engine, prompt, &cancel, measure, &stream);
+        MiniResult r = mini_engine_generate(engine, prompt, &cancel, measure, &stream);
         Sample end = sample();
         if (r.error || !first_token || r.stats.tokens <= first_token) {
             fprintf(stderr, "Invalid turn %d: %s (%d tokens)\n", i, r.error ? r.error : "short", r.stats.tokens);
             return 1;
         }
         stream_finish(&stream, &r);
-        MiniEngineStatus s = api->status(engine);
+        MiniEngineStatus s = mini_engine_status(engine);
         Sample idle = sample();
         usleep(500000);
         Sample next = sample();
@@ -68,5 +67,5 @@ int main(int argc, char **argv) {
             end.time-first.time, load(first,end), 1000*(end.cpu-first.cpu)/(r.stats.tokens-first_token),
             r.stats.tokens_per_second,load(idle,next),s.threads,stream.rss,stream.percent,r.context_reset);
     }
-    api->close(engine);
+    mini_engine_close(engine);
 }
