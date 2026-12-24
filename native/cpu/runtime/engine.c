@@ -229,9 +229,10 @@ static int prompt(const char *text, int *ids, bool fresh) {
             M->arch == LFM
                 ? "system\nRéponds dans la langue du dernier message, sauf demande contraire. Si "
                   "la question est en français, réponds en français. Respecte le contexte, le "
-                  "format et la longueur demandés. Vérifie ton raisonnement. Sois bref pour une "
-                  "question simple. Sinon, explique avec un exemple concret. Utilise Markdown si "
-                  "utile. Évite les répétitions et les conjectures."
+                  "format et la longueur demandés. Vérifie ton raisonnement. Pour une question "
+                  "ouverte, développe ta réponse en plusieurs étapes. Explique chaque point "
+                  "important puis illustre par un exemple concret si utile. Utilise Markdown "
+                  "si pertinent. Évite les répétitions et les conjectures."
                 : "system\nRespond in the language of the latest user message, even if it contains "
                   "foreign terms. French questions get French answers, Spanish questions get "
                   "Spanish answers, and so on. Follow explicit requests for a different language. "
