@@ -1,4 +1,5 @@
-#include "cpu.h"
+#include "model.h"
+
 // Validate every row read by the fixed-size CPU kernels before entering OpenMP.
 // A matching architecture name alone is insufficient to identify a GGUF layout.
 static void check(Tensor *t, int n, int rows, int experts) {

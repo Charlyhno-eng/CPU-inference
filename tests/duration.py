@@ -42,7 +42,7 @@ if args.report:
         summarize(report)
     sys.exit(0)
 if not args.models or not all(key in FILES for key in args.models):
-    parser.error('Choose from lfm, ad, cpm, qwen')
+    parser.error('Choose from lfm, ad, cpm, qwen, dory')
 if not 1 <= args.turns or not 8 <= args.tokens <= 1024:
     parser.error('At least 1 turn and between 8 and 1024 tokens')
 args.out.mkdir(exist_ok=True, parents=True)

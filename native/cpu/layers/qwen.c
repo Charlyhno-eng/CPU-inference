@@ -1,4 +1,5 @@
-#include "cpu.h"
+#include "ops.h"
+
 // Hyper-connections keep four residual streams. The final reduction has no injection.
 static void grouped(float *y, const float *x, const float *w) {
     for (int h = 0; h < 4 * D; h += D)
@@ -55,10 +56,7 @@ void qwen_ple(int id, float *x) {
         x[j] += q[j] + silu(sum);
     }
 }
-void qwen_delta(int i, float *x, float *out) {
-    float mix[12288], ba[64], y[4096];
-    MV("attn_qkv_gate", x, mix);
-    MV("ssm_beta_alpha", x, ba);
+static void delta_step(int i, float *mix, const float *ba, float *y) {
     Layer *layer = M->layers + i;
     const float *conv = W("ssm_conv1d"), *a = (const float *)tensor(i, "ssm_a")->p,
                 *dt = (const float *)tensor(i, "ssm_dt.bias")->p, *w = W("ssm_norm");
@@ -97,7 +95,16 @@ void qwen_delta(int i, float *x, float *out) {
         for (int r = 0; r < 128; r++)
             y[h * 128 + r] *= sigmoid(z[r]);
     }
-    MV("ssm_out", y, out);
+}
+
+// Project the prompt together, but update the recurrent state in order.
+void qwen_delta(int i, float *x, float *out, int count) {
+    float mix[count * 12288], ba[count * 64], y[count * 4096];
+    batch_mat(T("attn_qkv_gate"), x, mix, count);
+    batch_mat(T("ssm_beta_alpha"), x, ba, count);
+    for (int t = 0; t < count; t++)
+        delta_step(i, mix + t * 12288, ba + t * 64, y + t * 4096);
+    batch_mat(T("ssm_out"), y, out, count);
 }
 
 typedef struct {

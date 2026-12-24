@@ -1,11 +1,92 @@
 // Compare each vector dot product against expanded GGUF weights, with exactly
 // representable integer inputs so the activation quantizer introduces no error.
-#include "../native/cpu/cpu.h"
+#include "../native/cpu/kernels/quant.h"
+static int check_projections(void) {
+    // All eight signed levels are exactly representable in both formats.
+    // The asymmetric pattern exercises every position of the packed codes.
+    static Byte data[2 * D][144];
+    Tensor t = {.n = 256, .m = D, .z = 1, .type = 12, .stride = 144, .p = data[0]};
+    float x[5 * 256], ref[D], a[D], b[D], batch[5 * D];
+    for (int r = 0; r < 2 * D; r++) {
+        Byte *p = data[r];
+        p[1] = p[3] = 0x3c; // FP16 one
+        memset(p + 4, 1, 4);
+        memset(p + 8, 4, 4);
+        memset(p + 12, 0x41, 4);
+        for (int j = 0; j < 128; j++)
+            p[16 + j] = ((r + j + j / 4) % 8) | (((r + 3*j + j / 8) % 8) << 4);
+    }
+    for (int j = 0; j < 5 * 256; j++)
+        x[j] = j % 256 == 0 ? 127 : (j * 17) % 253 - 126;
+    mat(&t, x, ref, 0);
+    mat_pair(&t, &t, x, a, b, 0);
+    if (memcmp(a, ref, sizeof a) || memcmp(b, ref, sizeof b))
+        return 1;
+    atomic_bool cancel = false;
+    prepare_compact(&t, &cancel);
+    mat(&t, x, a, 0);
+    free(t.compact);
+    t.compact = NULL;
+    for (int r = 0; r < D; r++)
+        if (a[r] != ref[r]) {
+            fprintf(stderr, "Compact row %d: %g != %g\n", r, a[r], ref[r]);
+            return 1;
+        }
+    t.z = 2;
+    data[D][16] ^= 0x11;
+    expert_mat(&t, x, batch, 5, 1);
+    for (int k = 0; k < 5; k++) {
+        mat(&t, x + k * 256, a, 1);
+        if (memcmp(a, batch + k * D, sizeof a))
+            return 1;
+    }
+    puts("Paired, compact and grouped projections passed");
+    return 0;
+}
+
+static int check_screen(void) {
+    // Partial last slice, a zero row and forced stop tokens.
+    enum { rows = 1057, stride = D / 256 * 210 };
+    static Byte data[rows][stride];
+    Tensor t = {.n = D, .m = rows, .z = 1, .type = 14, .stride = stride, .p = data[0]};
+    float x[D], ref[rows], screened[rows];
+    for (int j = 0; j < D; j++)
+        x[j] = (j * 17) % 253 - 126;
+    for (int r = 1; r < rows; r++)
+        for (int j = 0; j < stride; j += 210) {
+            for (int k = 0; k < 208; k++)
+                data[r][j + k] = rand() & 255;
+            data[r][j + 209] = 0x30;
+        }
+    atomic_bool cancel = false;
+    int special[] = {0, 1000, rows - 1};
+    mat(&t, x, ref, 0);
+    unsetenv("CPU_FAST_OUTPUT");
+    prepare_output(&t, &cancel);
+    output_mat(&t, x, screened, special, 3);
+    int seen = 0;
+    for (int r = 0; r < rows; r++)
+        if (screened[r] != -1e30f) {
+            if (screened[r] != ref[r])
+                return 1;
+            seen++;
+        }
+    for (int j = 0; j < 3; j++)
+        if (screened[special[j]] != ref[special[j]])
+            return 1;
+    if (t.packed && (seen < 64 || seen > 67))
+        return 1;
+    free(t.packed);
+    puts("Vocabulary projection passed");
+    return 0;
+}
+
 int main(void) {
+    omp_set_num_threads(4);
     static const int bytes[24] = {[8] = 272, [12] = 144, [13] = 176, [14] = 210,
                                   [18] = 98, [21] = 110, [23] = 136};
     Byte data[544];
-    float x[1024], v[512], actual, batch[2];
+    float x[9 * 512], v[512], actual, batch[9];
     for (int t = 0; t < 24; t++) {
         if (!bytes[t])
             continue;
@@ -21,15 +102,33 @@ int main(void) {
             }
             for (int j = 0; j < 512; j++)
                 x[j] = rand() % 255 - 127;
+            // Exercise the extrema of the signed group sums and Q6_K
+            // zero-point correction, including negative activation bytes.
+            if (trial < 2)
+                for (int j = 0; j < 512; j++)
+                    x[j] = ((j / 32 + trial) & 1) ? -127.f : 127.f;
             x[0] = 127;
             x[256] = -127;
             unpack(&a, 0, v);
             mat(&a, x, &actual, 0);
             for (int j = 0; j < 512; j++)
                 x[512 + j] = -x[j];
-            batch_mat(&a, x, batch, 2);
+            // Two four-token tiles and a scalar tail. Use different inputs
+            // to catch swapped lanes, repeated columns and incorrect strides.
+            for (int j = 1024; j < 9 * 512; j++)
+                x[j] = (rand() % 255 - 127) * .013f;
+            batch_mat(&a, x, batch, 9);
             if (batch[0] != actual || batch[1] != -actual)
                 return 1;
+            for (int b = 2; b < 9; b++) {
+                float single;
+                mat(&a, x + 512 * b, &single, 0);
+                if (batch[b] != single) {
+                    fprintf(stderr, "type %d trial %d column %d: %.9g != %.9g\n",
+                            t, trial, b, batch[b], single);
+                    return 1;
+                }
+            }
             double expected = 0, mag = 0;
             for (int j = 0; j < 512; j++) {
                 expected += x[j] * v[j];
@@ -42,4 +141,5 @@ int main(void) {
         }
         printf("type %d passed\n", t);
     }
+    return check_projections() || check_screen();
 }

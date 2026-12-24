@@ -1,8 +1,10 @@
-#include "cpu.h"
+#include "model.h"
+#include "tokenizer.h"
+
 #include <fcntl.h>
 #include <sys/mman.h>
 #include <unistd.h>
-#include <ctype.h>
+
 typedef struct {
     const Byte *p, *end;
 } Reader;
@@ -22,34 +24,6 @@ static void str(Reader *r, char *s, size_t cap) {
     REQUIRE(n < cap);
     memcpy(s, take(r, n), n);
     s[n] = 0;
-}
-static unsigned hash(const char *s) {
-    unsigned h = 2166136261u;
-    while (*s)
-        h = (h ^ (unsigned char)*s++) * 16777619;
-    return h % (unsigned)TABLE;
-}
-static Entry *slot(Entry *dict, const char *s) {
-    unsigned h = hash(s);
-    while (dict[h].s && strcmp(s, dict[h].s))
-        h = (h + 1) % TABLE;
-    return dict + h;
-}
-// Map GPT-2's printable Unicode alphabet back to original bytes.
-static void decode(char *s) {
-    unsigned char *p = (void *)s;
-    while (*p) {
-        int c = *p++;
-        if (c >= 192 && c < 224 && *p) {
-            c = ((c & 31) << 6) | (*p++ & 63);
-            if (c >= 256 && c <= 323) {
-                int a = c - 256;
-                c = a < 33 ? a : a < 67 ? a + 94 : 173;
-            }
-        }
-        *s++ = c ? c : 0xff;
-    }
-    *s = 0;
 }
 static void metadata(Reader *r) {
     char key[256], s[8192];
@@ -77,7 +51,7 @@ static void metadata(Reader *r) {
             }
             for (unsigned j = 0; j < n; j++) {
                 str(r, s, sizeof s);
-                Entry *e = slot(*dict, s);
+                Entry *e = token_slot(*dict, s);
                 if (!e->s) {
                     e->s = strdup(s);
                     REQUIRE(e->s);
@@ -86,14 +60,16 @@ static void metadata(Reader *r) {
                 if (vocab) {
                     M->piece[j] = strdup(s);
                     REQUIRE(M->piece[j]);
-                    decode(M->piece[j]);
+                    decode_piece(M->piece[j]);
                 }
             }
         } else if (!strcmp(key, "general.architecture")) {
             str(r, s, sizeof s);
+            /* Dory2 shares physical weights across four recurrent passes. */
             int a = !strcmp(s, "lfm3")           ? LFM
                     : !strcmp(s, "minicpm5_moe") ? CPM
                     : !strcmp(s, "qwen4exp")     ? QWEN
+                    : !strcmp(s, "dory2")        ? DORY
                                                  : 0;
             REQUIRE(a && (!M->arch || a == M->arch));
             M->arch = a;
@@ -171,89 +147,4 @@ void load_model(const char *path, int shard) {
         t->p = take(&data, (size_t)t->stride * t->m * t->z);
     }
     qsort(M->tensors, M->nt, sizeof(Tensor), cmp);
-}
-int special(const char *s) {
-    Entry *e = slot(M->vocab, s);
-    REQUIRE(e->s);
-    return e->id;
-}
-static int alphabet(unsigned c, char *s) {
-    unsigned u = c < 33 ? 256 + c : c >= 127 && c <= 160 ? 256 + c - 94 : c == 173 ? 323 : c;
-    if (u < 128) {
-        *s = u;
-        return 1;
-    }
-    s[0] = 192 | (u >> 6);
-    s[1] = 128 | (u & 63);
-    return 2;
-}
-int encode(const char *text, int *ids) {
-    const Byte *p = (void *)text;
-    int count = 0;
-    while (*p) {
-        const Byte *a = p;
-        if (*p == ' ' && p[1] && !isspace(p[1]) && !isdigit(p[1]))
-            p++;
-        if (isalpha(*p) || *p >= 128) {
-            while (p - a < 128 && (isalpha(*p) || *p >= 128))
-                p++;
-        } else if (isdigit(*p)) {
-            p++;
-            if (M->arch != QWEN)
-                while (p - a < 3 && isdigit(*p))
-                    p++;
-        } else if (isspace(*p)) {
-            p++;
-            while (p - a < 128 && isspace(*p) && !(*p == ' ' && p[1] && !isspace(p[1])))
-                p++;
-        } else {
-            p++;
-            while (p - a < 128 && ispunct(*p))
-                p++;
-        }
-        char buf[258];
-        int start[130], n = 0, b = 0;
-        while (a < p) {
-            start[n++] = b;
-            b += alphabet(*a++, buf + b);
-        }
-        start[n] = b;
-        buf[b] = 0;
-        if (M->arch == LFM) {
-            Entry *whole = slot(M->vocab, buf);
-            if (whole->s) {
-                ids[count++] = whole->id;
-                continue;
-            }
-        }
-        while (n > 1) {
-            int best = -1, rank = TABLE;
-            for (int j = 0; j < n - 1; j++) {
-                // Merge ranks are keyed by both symbols, including the split point.
-                char pair[260];
-                int left = start[j + 1] - start[j], right = start[j + 2] - start[j + 1];
-                memcpy(pair, buf + start[j], left);
-                pair[left] = ' ';
-                memcpy(pair + left + 1, buf + start[j + 1], right);
-                pair[left + right + 1] = 0;
-                Entry *e = slot(M->merges, pair);
-                if (e->s && e->id < rank) {
-                    rank = e->id;
-                    best = j;
-                }
-            }
-            if (best < 0)
-                break;
-            memmove(start + best + 1, start + best + 2, (n - best - 1) * sizeof(int));
-            n--;
-        }
-        for (int j = 0; j < n; j++) {
-            int end = start[j + 1];
-            char saved = buf[end];
-            buf[end] = 0;
-            ids[count++] = special(buf + start[j]);
-            buf[end] = saved;
-        }
-    }
-    return count;
 }

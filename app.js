@@ -122,7 +122,7 @@ function clearChat() {
 async function unload(selected = '') {
     lockLibrary(true);
     try {
-        await (await post('unload')).text();
+        await (await post(selected ? 'prepare' : 'unload', { model: selected })).text();
         options(selected);
         if (!selected || current || chat.childElementCount) clearChat();
     } catch (e) {
@@ -171,7 +171,7 @@ function appendTurn(name, { user, assistant, stats = 'Thinking…' }) {
     return { answer, stats: append('small', '', stats) };
 }
 
-function metrics(m) {
+function metrics(m, visibleTTFT) {
     if (m.cancelled) return 'Loading cancelled';
     const resources = 'RAM ' + m.ram.toFixed(1) + ' MiB · CPU ' + m.cpu + '%';
     if ('prompt' in m)
@@ -180,7 +180,7 @@ function metrics(m) {
         );
     return [
         m.rate.toFixed(2) + ' tok/s',
-        'TTFT ' + m.ttft.toFixed(2) + ' s',
+        'TTFT ' + (visibleTTFT ?? m.ttft).toFixed(2) + ' s',
         'Context ' + m.used + '/' + m.context,
         resources,
         m.tokens + ' tokens',
@@ -216,6 +216,8 @@ form.onsubmit = async (e) => {
     const { answer, stats } = appendTurn(name, { user: question });
     main.scrollTop = main.scrollHeight;
     const decoder = new TextDecoder();
+    const submitted = performance.now();
+    let lastPaint = -Infinity, visibleTTFT;
     let raw = '',
         pending = '',
         done = false;
@@ -227,7 +229,6 @@ form.onsubmit = async (e) => {
             if (chunk.done) break;
             const lines = (pending + chunk.value).split('\n');
             pending = lines.pop();
-            const bottom = main.scrollHeight - main.clientHeight - main.scrollTop < 80;
             for (const line of lines) {
                 const m = JSON.parse(line);
                 if (m.error) throw Error(m.error);
@@ -235,13 +236,20 @@ form.onsubmit = async (e) => {
                     const bytes = Uint8Array.from(m.hex.match(/../g), (h) => parseInt(h, 16));
                     raw += decoder.decode(bytes, { stream: true });
                 }
+                if (visibleTTFT === undefined && raw.trim())
+                    visibleTTFT = (performance.now() - submitted) / 1000;
                 stats.textContent = !raw && m.tokens && !m.done
                     ? 'Thinking… · ' + m.tokens + ' tokens · CPU ' + m.cpu + '%'
-                    : metrics(m);
+                    : metrics(m, visibleTTFT);
                 done = m.done;
             }
-            if (raw) renderAnswer(answer, raw);
-            if (bottom) main.scrollTop = main.scrollHeight;
+            const now = performance.now();
+            if (visibleTTFT !== undefined && (done || now - lastPaint >= 100)) {
+                const bottom = main.scrollHeight - main.clientHeight - main.scrollTop < 80;
+                renderAnswer(answer, raw);
+                if (bottom) main.scrollTop = main.scrollHeight;
+                lastPaint = now;
+            }
         }
         if (!done) throw Error('Connection lost.');
         raw += decoder.decode();

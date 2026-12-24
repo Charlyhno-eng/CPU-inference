@@ -9,7 +9,7 @@ import struct
 import subprocess
 import tempfile
 
-ARCH = {"lfm3": "lfm", "minicpm5_moe": "cpm", "qwen4exp": "qwen"}
+ARCH = {"lfm3": "lfm", "minicpm5_moe": "cpm", "qwen4exp": "qwen", "dory2": "dory"}
 CONFIG = Path(os.getenv("XDG_CONFIG_HOME") or Path.home() / ".config") / "cpu-inference/models.json"
 
 
@@ -37,7 +37,7 @@ def identify(path):
             if n == 1:
                 path = shard
     if arch not in ARCH:
-        raise ValueError("This native build supports LFM3, MiniCPM5 MoE and Qwen4Exp only.")
+        raise ValueError("This native build supports LFM3, MiniCPM5 MoE, Qwen4Exp and Dory2.")
     return path, ARCH[arch]
 
 

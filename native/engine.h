@@ -19,6 +19,7 @@ typedef struct {
     uint32_t seed;
     bool greedy;
     bool quiet_backend;
+    bool prepare_prompt;
 } MiniOptions;
 
 typedef struct {
@@ -59,5 +60,8 @@ typedef struct {
     MiniEngineStatus (*status)(const MiniEngine *);
     MiniResult (*generate)(MiniEngine *, const char *, atomic_bool *, MiniOutput, void *);
 } MiniEngineApi;
+
+extern const MiniEngineApi mini_engine_api_v3;
+extern MiniSetProgress mini_engine_progress;
 
 #endif

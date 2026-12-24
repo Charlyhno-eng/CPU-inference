@@ -1,8 +1,17 @@
-#include "cpu.h"
+#include "sampler.h"
+#include "../kernels/quant.h"
+#include "../model/model.h"
+#include "../model/tokenizer.h"
+#include "../layers/network.h"
+
 #include <sys/mman.h>
 #include <time.h>
 Model *model;
 static void release(Model *m) {
+    for (int j = 0; j < m->nt; j++) {
+        free(m->tensors[j].packed);
+        free(m->tensors[j].compact);
+    }
     for (int i = 0; i < 2; i++)
         if (m->map[i])
             munmap(m->map[i], m->size[i]);
@@ -15,7 +24,7 @@ static void release(Model *m) {
     if (m->piece)
         for (int j = 0; j < m->nv; j++)
             free(m->piece[j]);
-    for (int j = 0; j < 40; j++) {
+    for (int j = 0; j < MAX_LAYERS; j++) {
         free(m->layers[j].kv);
         free(m->layers[j].pool);
         free(m->layers[j].state);
@@ -24,19 +33,56 @@ static void release(Model *m) {
     free(m->piece);
     free(m->vocab);
     free(m->merges);
+    free(m->prefix_state);
+    free(m->expert_results);
     free(m->ple);
     free(m->logits);
     free(m);
     M = NULL;
 }
+// A fresh chat may reuse the fixed system prefix. Full attention and
+// complete Qwen index blocks are append-only. Save just the recurrent
+// state and local attention rows that later tokens can overwrite.
+static size_t prefix_state(Model *m, int length, float *snapshot, bool restore) {
+    size_t size = 0;
+    for (int i = 0; i < MAX_LAYERS; i++) {
+        Layer *l = m->layers + i;
+        float *parts[] = {l->conv, l->state, i == 0 ? m->ple : NULL,
+                          m->arch == LFM && i % 4 == 0 ? l->kv : NULL};
+        size_t counts[] = {8192 * 4, 32 * 128 * 128, 10 * 4 * D, (size_t)length * 1024};
+        for (int j = 0; j < 4; j++) {
+            if (!parts[j])
+                continue;
+            if (snapshot) {
+                if (restore)
+                    memcpy(parts[j], snapshot + size, counts[j] * sizeof(float));
+                else
+                    memcpy(snapshot + size, parts[j], counts[j] * sizeof(float));
+            }
+            size += counts[j];
+        }
+    }
+    return size;
+}
+
 static void reset(Model *m) {
     m->prev[0] = m->prev[1] = 248044;
     m->pending = -1;
     m->recent_count = m->cursor = 0;
-    m->pos = 0;
+    m->pos = m->prepared = 0;
+    if (m->arch == DORY) {
+        dory_reset();
+        return;
+    }
+    if (m->prefix_len) {
+        prefix_state(m, m->prefix_len, m->prefix_state, true);
+        memcpy(m->prev, m->prefix_prev, sizeof m->prev);
+        m->pos = m->prepared = m->prefix_len;
+        return;
+    }
     if (m->ple)
         memset(m->ple, 0, 10 * 4 * D * sizeof(float));
-    for (int j = 0; j < 40; j++) {
+    for (int j = 0; j < MAX_LAYERS; j++) {
         Layer *l = m->layers + j;
         if (l->state)
             memset(l->state, 0, 32 * 128 * 128 * sizeof(float));
@@ -44,6 +90,8 @@ static void reset(Model *m) {
             memset(l->conv, 0, 8192 * 4 * sizeof(float));
     }
 }
+static int prompt(const char *text, int *ids, bool fresh);
+
 static Model *open_model(const MiniOptions *opt, atomic_bool *cancel, const char **err) {
     *err = "Unsupported, incomplete or unreadable GGUF";
     M = calloc(1, sizeof(Model));
@@ -70,15 +118,20 @@ static Model *open_model(const MiniOptions *opt, atomic_bool *cancel, const char
         M->ple = calloc(10 * 4 * D, 4);
         REQUIRE(M->ple);
     }
-    REQUIRE(M->vocab && M->merges && M->arch && M->nt == (q ? 912 : l ? 287 : 418));
+    REQUIRE(M->vocab && M->merges && M->arch &&
+            M->nt == (M->arch == DORY ? 774
+                      : q             ? 912
+                      : l             ? 287
+                                      : 418));
     REQUIRE(M->nv == tensor(-1, "token_embd.weight")->m);
-    validate_layout();
+    if (M->arch != DORY)
+        validate_layout();
     M->logits = calloc(M->nv, 4);
     REQUIRE(M->logits);
     if (!M->opt.context)
         M->opt.context = q ? 16384 : 32000;
     REQUIRE(M->opt.context >= 128 && M->opt.context <= 32768);
-    for (int i = 0; i < (q ? 40 : l ? 24 : 28); i++) {
+    for (int i = 0; i < (M->arch == DORY ? 0 : q ? 40 : l ? 24 : 28); i++) {
         Layer *a = M->layers + i;
         if (q ? i % 4 != 3 : l && (i == 0 || i % 2)) {
             a->conv = calloc(8192 * 4, 4);
@@ -99,13 +152,50 @@ static Model *open_model(const MiniOptions *opt, atomic_bool *cancel, const char
         }
     }
     REQUIRE(!atomic_load(cancel));
+    if (M->arch == CPM || q) {
+        M->expert_results = malloc(16 * (q ? 8 : 16) * D * sizeof(float));
+        REQUIRE(M->expert_results);
+    }
     M->opt.threads = opt->threads ? opt->threads : 4;
     omp_set_num_threads(M->opt.threads);
+    if (M->arch == DORY)
+        dory_init(cancel);
+    else {
+        const char *compact = getenv("CPU_LFM_Q3");
+        if (l && (!compact || !strcmp(compact, "1")))
+            for (int j = 0; j < M->nt && !atomic_load(cancel); j++)
+                prepare_compact(M->tensors + j, cancel);
+        prepare_output(tensor(-1, l ? "token_embd.weight" : "output.weight"), cancel);
+        REQUIRE(!atomic_load(cancel));
+    }
 #pragma omp parallel
     {
         (void)omp_get_thread_num();
     }
     reset(M);
+    if (opt->prepare_prompt && M->arch != DORY) {
+        // Only complete system blocks are known at model selection. Leave
+        // the tail for generate so the batch boundaries remain identical.
+        int ids[1024];
+        int prefix = prompt(NULL, ids, true) / 16 * 16;
+        if (prefix < M->opt.context) {
+            for (int j = 0; j < prefix; j += 16) {
+                forward(ids + j, 16, false, cancel);
+                REQUIRE(!atomic_load(cancel));
+            }
+            M->prepared = prefix;
+            if (M->arch != LFM || prefix <= 256) {
+                size_t size = prefix_state(M, prefix, NULL, false);
+                if (size)
+                    M->prefix_state = malloc(size * sizeof(float));
+                if (!size || M->prefix_state) {
+                    prefix_state(M, prefix, M->prefix_state, false);
+                    memcpy(M->prefix_prev, M->prev, sizeof M->prev);
+                    M->prefix_len = prefix;
+                }
+            }
+        }
+    }
     *err = NULL;
     return M;
 }
@@ -118,14 +208,12 @@ static MiniEngineStatus status(const Model *m) {
 }
 static bool reason(void) {
     const char *direct = getenv("MINI_LFM_DIRECT");
-    // Keep the direct mode for benchmarks. In chat the bounded prefix
-    // improves instruction following, at the cost of first-token latency.
-    return M->arch == LFM && (direct ? !strcmp(direct, "0") : !M->opt.greedy);
+    return M->arch == LFM && direct && !strcmp(direct, "0");
 }
 
 static int prompt(const char *text, int *ids, bool fresh) {
     int n = 0, start = special("<|im_start|>"), end = special("<|im_end|>");
-    if (fresh) {
+    if (fresh && M->arch != DORY) {
         if (M->arch == LFM)
             ids[n++] = 124894;
         if (M->arch == CPM)
@@ -153,8 +241,12 @@ static int prompt(const char *text, int *ids, bool fresh) {
             ids + n);
     } else if (M->pending >= 0)
         ids[n++] = M->pending;
-    ids[n++] = end;
-    n += encode("\n", ids + n);
+    if (!fresh || M->arch != DORY) {
+        ids[n++] = end;
+        n += encode("\n", ids + n);
+    }
+    if (!text)
+        return n;
     ids[n++] = start;
     n += encode("user\n", ids + n);
     n += encode(text, ids + n);
@@ -184,18 +276,21 @@ static MiniResult generate(Model *m, const char *text, atomic_bool *cancel, Mini
     }
     REQUIRE(strlen(text) < MINI_QUESTION_BYTES);
     double start = omp_get_wtime();
-    int n = prompt(text, ids, !m->pos);
-    if (m->pos && m->pos + n + 32 >= m->opt.context) {
+    int skip = m->prepared;
+    int n = prompt(text, ids, !m->pos || skip) - skip;
+    if (!skip && m->pos && m->pos + n + 32 >= m->opt.context) {
         reset(m);
         res.context_reset = true;
-        n = prompt(text, ids, true);
+        skip = m->prepared;
+        n = prompt(text, ids, true) - skip;
     }
     if (n + m->pos >= m->opt.context)
         return (MiniResult){.error = "Prompt exceeds context"};
+    m->prepared = 0;
     int end = special("<|im_end|>");
     for (int j = 0; j < n;) {
         int count = n - j < 16 ? n - j : 16;
-        forward(ids + j, count, j + count == n, cancel);
+        forward(ids + skip + j, count, j + count == n, cancel);
         j += count;
         if (atomic_load(cancel))
             goto stopped;

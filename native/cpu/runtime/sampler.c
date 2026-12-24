@@ -1,4 +1,4 @@
-#include "cpu.h"
+#include "sampler.h"
 
 // Preserve LFM3ngine's chat settings without a sampler runtime. Benchmarks
 // always choose the maximum logit. Only generated tokens enter the penalty window.

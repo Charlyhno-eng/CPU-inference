@@ -1,6 +1,80 @@
 # CPU inference benchmarks
 
-## December 24, 2026 · Current C engine
+## December 24, 2026 · Native chat optimizations
+
+[Raw measurements with output hashes](measurements/native-chat-dec24.csv) compare three C builds or configurations on the i7-1195G7. The baseline is the local C engine immediately before this pass. All runs used four OpenMP threads, core placement, a 4,096-token context, greedy sampling, direct LFM mode and 32 tokens per turn. Each process answered two questions from `tests/duration.c`. The table uses the second turn. Decode speed divides the total number of tokens after the first by total decode time. First-token delay is the arithmetic mean.
+
+| Model | Before tok/s | Previous default tok/s | Current default tok/s | First token in seconds, before / previous / current |
+| --- | ---: | ---: | ---: | ---: |
+| LFM3 | 17.47 | 16.72 | 26.16 | 0.460 / 0.371 / 0.394 |
+| LFM3 Uncensored AD | 15.56 | 15.94 | 17.71 | 0.479 / 0.486 / 0.428 |
+| MiniCPM5 | 8.96 | 9.67 | 10.13 | 3.675 / 1.146 / 1.101 |
+| Qwen4Exp | 5.23 | 4.95 | 6.12 | 6.572 / 2.315 / 2.553 |
+
+The raw data labels the previous settings `default` and the current settings `fast`. LFM3 and AD ran in the order before, default, fast, fast, default, before. MiniCPM5 and Qwen4 ran once per configuration in the order before, default, fast. The first run could encounter a colder file cache. Background load changed considerably and small differences are inconclusive. The previous default showed lower throughput in these LFM3 and Qwen4 samples. The current default uses approximate projections and can change the text. MiniCPM5 also produced different second-turn text with grouped expert processing in the previous default configuration.
+
+The native timings exclude opening the model and building optional caches. The web worker also prepares complete system blocks at selection time. In one Chrome test, LFM3 generated 48 tokens at 18.49 tok/s with the previous defaults and 23.33 tok/s with both approximations. The first nonempty text appeared 550 and 346 ms after submission. The model was selected 3.5 and 9 seconds beforehand respectively. These numbers exclude those waits. Cold starts on the larger models can still take tens of seconds.
+
+A separate `build/prefix` check with the web preparation path compared fresh and prepared greedy answers to “Explain how a rainbow forms.” After a new-chat reset, the measured first-token delays were 0.271 s on LFM3, 0.650 s on MiniCPM5 and 2.011 s on Qwen4. The first 80 tokens had already been processed. The bytes and context positions matched the unprepared runs. This test excludes selection and opening time.
+
+The short sampled chat checks in `tests/quality.py lfm ad` passed 2 of 8 checks with the previous defaults and 3 of 8 with both approximations. Failures included wrong answers, failure to follow the requested language, and responses reaching the 64-token test limit. A cancelled turn also removes context for the next check. These samples do not establish quality equivalence.
+
+Run each configuration separately from the project root.
+
+```sh
+CPU_LFM_Q3=0 CPU_FAST_OUTPUT=0 python3 tests/duration.py lfm ad cpm qwen --context 4096 --tokens 32 --turns 1 --out build/previous
+python3 tests/duration.py lfm ad cpm qwen --context 4096 --tokens 32 --turns 1 --out build/default
+```
+
+## December 24, 2026 · Dory2 and local models
+
+[Raw measurements](measurements/native-dory.csv) from an Intel Core i7-1195G7 with four OpenMP threads. Each model ran separately with a 4,096-token context and greedy decoding. The first 48-token turn warmed the model. The table shows the second turn, with the first token timed separately and the next 47 used for decode speed. These are single runs. Background load varied, so use this table for a local comparison and avoid inferring changes between builds.
+
+| Model | Decode tok/s | First token (s) |
+| --- | ---: | ---: |
+| LFM3 1.7B Q4_K_M | 19.31 | 0.39 |
+| LFM3 1.7B Uncensored AD Q4_K_M | 14.97 | 0.54 |
+| MiniCPM5 MoE 15B Q6_K | 8.63 | 3.36 |
+| Qwen4Exp 35B UD-IQ3_XXS | 6.32 | 5.94 |
+| NVIDIA Nemotron Labs Dory2.0 4B BF16, 8-bit projections | 2.52 | 2.54 |
+
+Dory2 used four recurrent passes and the default AVX-512 VNNI path. Its prompt uses the direct chat template without an added system message. Prompt token counts vary by model.
+
+```sh
+python3 tests/duration.py dory lfm ad cpm qwen --context 4096 --turns 1 --tokens 48
+```
+
+## December 24, 2026 · Second C optimization pass
+
+[Measurements and generated text hashes](measurements/native-second-pass.csv) compare the preceding optimized binary with the revised kernels and batched LFM3 prompt convolutions. Both builds used four cores, context 4096, direct LFM mode, greedy decoding and the same 48-token limit as below. The table uses second-turn medians for each metric independently.
+
+| Model | Previous tok/s | Revised tok/s | Change | First token in seconds, previous → revised | Change |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| LFM3 1.7B | 26.48 | 25.91 | -2.2% | 0.390 → 0.354 | -9.2% |
+| LFM3 Uncensored AD | 25.64 | 25.89 | +1.0% | 0.433 → 0.386 | -10.8% |
+| MiniCPM5 MoE | 14.11 | 14.20 | +0.6% | 2.251 → 2.217 | -1.5% |
+| Qwen4Exp | 8.35 | 8.63 | +3.4% | 3.872 → 3.702 | -4.4% |
+
+LFM3 ran five pairs because the first three were inconsistent. AD ran three. The revised binary ran first in pairs 1, 3 and 5. MiniCPM5 and Qwen each ran one pair with both binaries using a warm file cache, previous first for MiniCPM5 and revised first for Qwen. Cache pressure matters. For example, a separate MiniCPM5 run immediately after switching models measured 12.75 tok/s for the revised binary. Small differences in decode speed remain uncertain. Both responses in every recorded run matched the previous pass byte for byte.
+
+## December 24, 2026 · C kernel optimizations
+
+[Raw measurements and hashes of the generated bytes](measurements/native-optimized.csv) compare the C engine at `bc9305e` with the optimized build on the i7-1195G7. Both use four threads, the same GGUF files and the same two prompts. The second turn measures the tides prompt after the rainbow warm-up. First-token latency excludes model opening.
+
+| Model | Before tok/s | After tok/s | Change | First token in seconds, before → after |
+| --- | ---: | ---: | ---: | ---: |
+| LFM3 1.7B | 24.96 | 26.11 | +4.6% | 0.558 → 0.401 |
+| LFM3 Uncensored AD | 22.08 | 25.97 | +17.6% | 0.764 → 0.430 |
+| MiniCPM5 MoE | 12.57 | 13.21 | +5.1% | 2.741 → 2.516 |
+| Qwen4Exp | 6.79 | 8.55 | +25.9% | 5.150 → 3.758 |
+| Qwen4Exp repeat | 6.63 | 8.50 | +28.2% | 5.322 → 3.769 |
+| Qwen4Exp warm cache, reversed order | 7.27 | 8.50 | +16.9% | 4.410 → 3.769 |
+
+Both responses matched byte for byte for each model. These short greedy samples do not establish equivalence for other prompts or sampling modes. Each row compares two runs. The last two rows share the same optimized run. CPU frequency, memory pressure and the file cache varied. The first Qwen baseline shared part of its warm-up with another benchmark. The repeat ran both binaries consecutively with no competing benchmark. Both optimized Qwen runs benefited from a recently accessed model. The final row compares the second optimized run with a fresh launch of the original C binary immediately afterwards, so both had a warm file cache. Treat small changes as inconclusive.
+
+Reproduce each build with `MINI_LFM_DIRECT=1 python3 tests/duration.py lfm ad cpm qwen --context 4096 --tokens 48 --turns 1`. The timing script discards generated text. For the hashes, capture stdout from `build/duration` and concatenate decoded JSON `hex` fields per turn.
+
+## December 24, 2026 · Initial C engine
 
 [Raw measurements](measurements/native-comparison-dec24.csv) cover one pair per checkpoint on the same i7-1195G7. Each archived engine ran first. Both versions used the two prompts and greedy settings described below. The table shows the second turn after warmup. First-token latency excludes model opening. LFM3 used direct mode for timing. The default chat mode can spend up to 96 additional tokens on reasoning.
 
@@ -88,3 +162,14 @@ On the same i7-1195G7, tests/duration.c ran four launches in original, modified,
 With a 384-token reply cap and one rainbow explanation per launch, reversing the build order gave 32.32 → 35.03 tok/s (405 positions occupied). Mean time including initial prefill and decode fell from 12.90 to 12.32 s, excluding model loading.
 
 A broader trial also compressed Q5_K down projections. It reached 42.98 against 35.53 tok/s in a separate four-turn, 128-token comparison. We rejected it after repetitive output on a French logic prompt. The selected variant answered ten short questions correctly in two greedy prompts. This small sample does not establish general accuracy.
+
+## Dory2 aligned projections · December 24, 2026
+
+[Individual runs and output hashes](measurements/dory-aligned.csv) compare the original 8-bit path (`base`) with aligned weight blocks and specialized batch widths (`fast`). Both use all four passes. Each run used `tests/duration.py dory --context 4096 --turns 1 --tokens 24` settings on the i7-1195G7. Both turns count, including the first prompt. Model load time is excluded. The two versions generated identical bytes for each respective turn.
+
+| Version | Runs | Mean first token | Aggregate decode | Mean time for 24 tokens |
+| --- | ---: | ---: | ---: | ---: |
+| Original | 3 | 2.71 s | 2.26 tok/s | 12.91 s |
+| Aligned | 2 | 2.40 s | 2.24 tok/s | 12.68 s |
+
+The first token arrived 11.5% sooner on average. The small decode difference falls within the observed variation across runs. These short tests cannot establish a sustained throughput gain or equivalence on all inputs.
