@@ -6,13 +6,13 @@ static unsigned hash(const char *s) {
     unsigned h = 2166136261u;
     while (*s)
         h = (h ^ (unsigned char)*s++) * 16777619;
-    return h % (unsigned)TABLE;
+    return h;
 }
-Entry *token_slot(Entry *dict, const char *s) {
-    unsigned h = hash(s);
-    while (dict[h].s && strcmp(s, dict[h].s))
-        h = (h + 1) % TABLE;
-    return dict + h;
+Entry *token_slot(TokenTable *dict, const char *s) {
+    unsigned h = hash(s) & dict->mask;
+    while (dict->slots[h].offset && strcmp(s, dict->strings + dict->slots[h].offset))
+        h = (h + 1) & dict->mask;
+    return dict->slots + h;
 }
 // Map GPT-2's printable Unicode alphabet back to original bytes.
 void decode_piece(char *s) {
@@ -33,7 +33,7 @@ void decode_piece(char *s) {
 
 int special(const char *s) {
     Entry *e = token_slot(M->vocab, s);
-    REQUIRE(e->s);
+    REQUIRE(e->offset);
     return e->id;
 }
 static int alphabet(unsigned c, char *s) {
@@ -80,7 +80,7 @@ int encode(const char *text, int *ids) {
         buf[b] = 0;
         if (M->arch == LFM) {
             Entry *whole = token_slot(M->vocab, buf);
-            if (whole->s) {
+            if (whole->offset) {
                 ids[count++] = whole->id;
                 continue;
             }
@@ -96,7 +96,7 @@ int encode(const char *text, int *ids) {
                 memcpy(pair + left + 1, buf + start[j + 1], right);
                 pair[left + right + 1] = 0;
                 Entry *e = token_slot(M->merges, pair);
-                if (e->s && e->id < rank) {
+                if (e->offset && e->id < rank) {
                     rank = e->id;
                     best = j;
                 }

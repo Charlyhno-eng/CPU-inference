@@ -28,4 +28,6 @@ test: build/cpu-worker
 	build/test-tiles
 	$(CC) $(FLAGS) -fno-finite-math-only tests/quant.c native/cpu/kernels/quant.c -lm -o build/test-quant
 	build/test-quant
+	$(CC) $(FLAGS) tests/tokenizer.c native/cpu/model/gguf.c native/cpu/model/tokenizer.c -o build/test-tokenizer
+	build/test-tokenizer
 	python3 tests/layout.py

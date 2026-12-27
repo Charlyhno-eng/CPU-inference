@@ -3,11 +3,11 @@
 Run checks from the repository root. These settings are for development and benchmarking.
 
 - All four architectures store attention keys and values in FP16 by default. This halves KV storage. Groups of adjacent heads read the same vectors once, with FP32 attention arithmetic. Rounding can change generated text. Set `CPU_KV_FP16=0` before starting the worker for FP32 storage. Recurrent states remain FP32.
-- On AVX-512 VNNI, Qwen4 can keep one hot expert per layer in a four-row layout. Every 32 decode steps, an expert selected at least 16 times can replace the cached one. `CPU_TILES=0` disables the cache.
-- LFM3 balances dense decode work in blocks of 64 rows. On Linux, models up to 2 GiB can use transparent huge pages when available memory is at least three times the file size. This copies the weights once at load time and can increase time to first token. Set `CPU_NO_THP=1` to keep the file mapping, especially under a container memory limit.
+- On AVX-512 VNNI, Qwen4 can keep one hot expert per layer in a four-row layout. Every 32 decode steps, an expert selected at least 24 times can replace the cached one if it leads by at least four selections. `CPU_TILES=0` disables the cache.
+- LFM3 balances dense decode work in blocks of 64 rows. On Linux, models up to 2 GiB can use transparent huge pages when available memory is at least three times the file size. This copies the weights in 16 MiB chunks and releases the source mappings progressively and can increase time to first token. Set `CPU_NO_THP=1` to keep the file mapping, especially under a container memory limit.
 - `CPU_TILES=1` also packs dense LFM3 Q4_K matrices. `CPU_TILES=all` enables experimental Q6_K packing and MiniCPM5 expert caching too. These options require extra memory and may reduce throughput. Use `make test` then `OMP_PLACES=cores OMP_PROC_BIND=close build/test-tiles long` to compare layouts.
 - `CPU_DORY_BF16=1` keeps Dory2 projections in BF16 instead of converting them to eight bits.
-- `CPU_NO_PIN=1` lets the scheduler place the four OpenMP threads.
+- `CPU_NO_PIN=1` lets the scheduler place the OpenMP threads. The default team is capped at four and limited to the available processors and OpenMP places. LFM3 defaults to at most three threads for decode and four for prompts. The server and duration benchmark default to 3000 active spins with libgomp.
 - `MINI_CONTEXT` accepts 128–32768 tokens. Defaults are 16384 for Qwen4 and 32000 otherwise.
 - `MINI_LFM_DIRECT=0` allows up to 96 reasoning tokens before an LFM3 answer.
 

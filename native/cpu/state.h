@@ -18,9 +18,14 @@ typedef struct {
     bool balance_rows;
 } Tensor;
 typedef struct {
-    char *s;
+    uint32_t offset;
     int id;
 } Entry;
+typedef struct {
+    unsigned mask;
+    char *strings;
+    Entry slots[];
+} TokenTable;
 typedef struct {
     void *kv;
     float *state, *conv, *pool;
@@ -88,6 +93,7 @@ typedef struct {
 struct MiniEngine {
     LayerWeights weights[41];
     MiniOptions opt;
+    int prompt_threads;
     int recent[64], recent_count, cursor;
     int arch, nv, pos, nt, prev[2], pending, prepared;
     int prefix_len, prefix_prev[2];
@@ -96,7 +102,7 @@ struct MiniEngine {
     void *map[2];
     size_t size[2];
     Layer layers[MAX_LAYERS];
-    Entry *vocab, *merges;
+    TokenTable *vocab, *merges;
     char **piece;
     uint64_t mult[3], offset[16], mod[16];
     float *ple, *logits, *expert_results;

@@ -14,15 +14,6 @@ void mini_engine_close(Model *m) {
     for (int i = 0; i < 2; i++)
         if (m->map[i])
             munmap(m->map[i], m->size[i]);
-    for (int j = 0; j < TABLE; j++) {
-        if (m->vocab)
-            free(m->vocab[j].s);
-        if (m->merges)
-            free(m->merges[j].s);
-    }
-    if (m->piece)
-        for (int j = 0; j < m->nv; j++)
-            free(m->piece[j]);
     for (int j = 0; j < MAX_LAYERS; j++) {
         free(m->layers[j].kv);
         free(m->layers[j].pool);
@@ -160,8 +151,21 @@ Model *mini_engine_open(const MiniOptions *opt, atomic_bool *cancel, const char 
         M->expert_results = malloc(16 * (q ? 8 : 16) * D * sizeof(float));
         REQUIRE(M->expert_results);
     }
-    M->opt.threads = opt->threads ? opt->threads : 4;
-    omp_set_num_threads(M->opt.threads);
+    // With core binding each place represents one available physical core.
+    // Avoid oversubscription when the process has a restricted CPU set.
+    int available = omp_get_num_procs();
+#if _OPENMP >= 201511
+    int places = omp_get_num_places();
+    if (places > 0 && places < available)
+        available = places;
+#endif
+    M->opt.threads = opt->threads ? opt->threads : (available < 4 ? available : 4);
+    M->prompt_threads = M->opt.threads;
+    // Dense LFM saturates memory bandwidth with three decode workers.
+    // Prompt batches still benefit from a fourth core.
+    if (!opt->threads && l && M->opt.threads == 4)
+        M->opt.threads = 3;
+    omp_set_num_threads(M->prompt_threads);
     if (M->arch == DORY)
         dory_init(cancel);
     else {
@@ -339,6 +343,7 @@ MiniResult mini_engine_request(Model *m, const char *text, const MiniRequest *re
         return (MiniResult){.error = "Prompt exceeds context"};
     m->prepared = 0;
     int end = special("<|im_end|>");
+    omp_set_num_threads(m->prompt_threads);
     for (int j = 0; j < n;) {
         int count = n - j < 16 ? n - j : 16;
         forward(ids + skip + j, count, j + count == n, cancel);
@@ -348,6 +353,7 @@ MiniResult mini_engine_request(Model *m, const char *text, const MiniRequest *re
         if (m->progress && j < n)
             m->progress(j, n, omp_get_wtime() - start, m->data);
     }
+    omp_set_num_threads(m->opt.threads);
     // A direct response already has a closed reasoning block. In optional
     // reasoning mode keep its bounded prefix out of the visible text stream.
     int begin_think = special("<think>"), end_think = special("</think>");

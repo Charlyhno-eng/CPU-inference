@@ -239,6 +239,8 @@ class Handler(BaseHTTPRequestHandler):
 
 def serve(port=8765, open_browser=True):
     global library
+    # Let libgomp park idle workers promptly between projections and turns.
+    os.environ.setdefault("GOMP_SPINCOUNT", "3000")
     if not os.getenv("CPU_NO_PIN"):
         os.environ.setdefault("OMP_PLACES", "cores")
         os.environ.setdefault("OMP_PROC_BIND", "close")

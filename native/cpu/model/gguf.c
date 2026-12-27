@@ -40,10 +40,29 @@ static void metadata(Reader *r) {
              merge = !strcmp(key, "tokenizer.ggml.merges");
         if (vocab || merge) {
             REQUIRE(n < TABLE * 3 / 4);
-            Entry **dict = vocab ? &M->vocab : &M->merges;
+            TokenTable **dict = vocab ? &M->vocab : &M->merges;
             REQUIRE(!*dict);
-            *dict = calloc(TABLE, sizeof(Entry));
-            REQUIRE(*dict);
+            // Size the string pool exactly. Decoding only shortens strings.
+            // Even at the GGUF limits, raw string offsets fit in 32 bits.
+            Reader scan = *r;
+            size_t bytes = 0;
+            for (size_t j = 0; j < n; j++) {
+                size_t len = readnum(&scan, 8);
+                REQUIRE(len < sizeof s);
+                take(&scan, len);
+                bytes += len + 1;
+            }
+            unsigned capacity = 2;
+            while (capacity * 3 / 4 < n)
+                capacity *= 2;
+            size_t header = sizeof(TokenTable) + capacity * sizeof(Entry);
+            TokenTable *table = calloc(1, header + 1 + bytes * (vocab ? 2 : 1));
+            REQUIRE(table);
+            *dict = table;
+            table->mask = capacity - 1;
+            table->strings = (char *)table + header;
+            size_t next = 1; // Offset zero marks an empty slot.
+            char *decoded = table->strings + 1 + bytes;
             if (vocab) {
                 M->nv = n;
                 M->piece = calloc(n, sizeof(char *));
@@ -52,15 +71,20 @@ static void metadata(Reader *r) {
             for (unsigned j = 0; j < n; j++) {
                 str(r, s, sizeof s);
                 Entry *e = token_slot(*dict, s);
-                if (!e->s) {
-                    e->s = strdup(s);
-                    REQUIRE(e->s);
+                size_t len = strlen(s) + 1;
+                REQUIRE(len <= bytes + 1 - next);
+                if (vocab)
+                    REQUIRE(len <= (size_t)(table->strings + 1 + 2 * bytes - decoded));
+                if (!e->offset) {
+                    e->offset = next;
+                    memcpy(table->strings + next, s, len);
+                    next += len;
                     e->id = j;
                 }
                 if (vocab) {
-                    M->piece[j] = strdup(s);
-                    REQUIRE(M->piece[j]);
-                    decode_piece(M->piece[j]);
+                    M->piece[j] = memcpy(decoded, s, len);
+                    decode_piece(decoded);
+                    decoded += len;
                 }
             }
         } else if (!strcmp(key, "general.architecture")) {
@@ -119,7 +143,14 @@ static void *dense_pages(void *base, size_t len) {
     void *copy = mmap(NULL, len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (copy == MAP_FAILED) return base;
     if (madvise(copy, len, MADV_HUGEPAGE) == 0) {
-        memcpy(copy, base, len);
+        // Release source mappings as we go. The file remains in the OS
+        // cache and can be faulted back in if mprotect fails.
+        const size_t chunk = 16u << 20;
+        for (size_t pos = 0; pos < len; pos += chunk) {
+            size_t bytes = len - pos < chunk ? len - pos : chunk;
+            memcpy((Byte *)copy + pos, (Byte *)base + pos, bytes);
+            madvise((Byte *)base + pos, bytes, MADV_DONTNEED);
+        }
         if (mprotect(copy, len, PROT_READ) == 0) {
             munmap(base, len);
             return copy;

@@ -47,6 +47,7 @@ if not 1 <= args.turns or not 8 <= args.tokens <= 1024:
     parser.error('At least 1 turn and between 8 and 1024 tokens')
 args.out.mkdir(exist_ok=True, parents=True)
 subprocess.run(['make', '-s', 'build/duration'], cwd=ROOT, check=True)
+os.environ.setdefault('GOMP_SPINCOUNT', '3000')
 os.environ.setdefault('OMP_PLACES', 'cores')
 os.environ.setdefault('OMP_PROC_BIND', 'close')
 binary = ROOT / 'build/duration'

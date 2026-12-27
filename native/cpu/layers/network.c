@@ -267,7 +267,11 @@ static void moe(int i, float *x, float *out) {
             int best = 0;
             for (int e = 1; e < gate->z; ++e)
                 if (layer->visits[e] > layer->visits[best]) best = e;
-            if (layer->visits[best] >= 16) {
+            // Packing reads and rewrites three matrices. Require sustained
+            // demand and avoid replacing a similarly popular resident.
+            int hits = layer->visits[best];
+            int resident = gate->packed ? layer->visits[gate->packed_expert] : 0;
+            if (hits >= 24 && hits >= resident + 4) {
                 pack_projection(gate, best);
                 pack_projection(up, best);
                 pack_projection(down, best);
