@@ -57,4 +57,16 @@ void mini_engine_progress(MiniEngine *, MiniProgress, void *);
 MiniEngineStatus mini_engine_status(const MiniEngine *);
 MiniResult mini_engine_generate(MiniEngine *, const char *, atomic_bool *, MiniOutput, void *);
 
+// Constrained greedy requests. Return -1 for an invalid continuation, 0 for
+// a prefix and 1 for a complete answer. Only commit advances parser state.
+typedef int (*MiniFilter)(const char *piece, bool commit, void *state);
+typedef struct {
+    int limit;
+    MiniFilter filter;
+    void *state;
+    bool sparse;
+} MiniRequest;
+MiniResult mini_engine_request(MiniEngine *, const char *, const MiniRequest *, atomic_bool *,
+                               MiniOutput, void *);
+
 #endif

@@ -27,6 +27,13 @@ def worker_command(backend, path, context=""):
     return [ROOT / "build/cpu-worker", backend, path, context]
 
 
+def ensure_worker():
+    result = subprocess.run(["make", "-s", "build/cpu-worker"], cwd=ROOT, stdout=subprocess.DEVNULL)
+    if result.returncode:
+        raise ValueError("CPU engine compilation failed. Check the server terminal.")
+    return (ROOT / "build/cpu-worker").stat()
+
+
 def compare():
     print("W = warm-up, A = direct output, B = CPU inference stream", flush=True)
     for key in ("qwen", "cpm", "lfm", "dory"):
@@ -40,12 +47,14 @@ class Engine:
         self.lock = threading.Lock()
         self.process = None
         self.loaded_model = None
+        self.loaded_files = None
         self.owner = None
         self.active = None
 
     def close(self):
         p, self.process = self.process, None
         self.loaded_model = None
+        self.loaded_files = None
         self.owner = None
         if p:
             try:
@@ -60,11 +69,18 @@ class Engine:
             p.stdout.close()
 
     def prepare(self, model, *, background=False):
+        # Under engine.lock, between turns only. A replacement worker starts
+        # without an owner so generate() restores the browser's history.
+        binary = ensure_worker()
+        path, backend = identify(library.paths[model])
+        files = [binary, path.stat()]
+        if backend == "qwen" and path.name.endswith("-00001-of-00002.gguf"):
+            files.append(path.with_name(path.name.replace("-00001-of-", "-00002-of-")).stat())
+        identity = tuple((f.st_dev, f.st_ino, f.st_mtime_ns, f.st_size) for f in files)
         proc = self.process
-        if proc and (proc.poll() is not None or self.loaded_model != model):
+        if proc and (proc.poll() is not None or self.loaded_model != model or self.loaded_files != identity):
             self.close()
         if not self.process:
-            path, backend = identify(library.paths[model])
             command = worker_command(backend, path, os.getenv("MINI_CONTEXT", ""))
             if background:
                 command.append("--prepare")
@@ -72,6 +88,7 @@ class Engine:
                 command,
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE)
             self.loaded_model = model
+            self.loaded_files = identity
 
     def generate(self, model, session, question, history):
         self.prepare(model)
@@ -103,6 +120,18 @@ class Engine:
 
 
 engine = Engine()
+
+
+def worker_ticks():
+    p = engine.process
+    if p is None:
+        return None
+    try:
+        # Everything after the process name starts with field 3 (state).
+        fields = Path(f"/proc/{p.pid}/stat").read_text().rsplit(")", 1)[1].split()
+        return [p.pid, int(fields[11]) + int(fields[12])]
+    except (OSError, ValueError, IndexError):
+        return None
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -149,6 +178,7 @@ class Handler(BaseHTTPRequestHandler):
                            if k in ("MemTotal:", "MemAvailable:")}
                 self.headers_for("application/json")
                 return self.wfile.write(json.dumps(dict(total=sum(ticks), idle=sum(ticks[3:5]),
+                    worker=worker_ticks(), cores=os.cpu_count(),
                     used=ram["MemTotal:"] - ram["MemAvailable:"], capacity=ram["MemTotal:"])).encode())
             if self.path == "/stop":
                 p = engine.process
@@ -214,6 +244,11 @@ if __name__ == "__main__":
     parser.add_argument("--compare", action="store_true")
     parser.add_argument("--port", type=int, default=8765)
     args = parser.parse_args()
+    # Direct Python launches need the same physical-core placement as the launcher.
+    if not os.getenv("CPU_NO_PIN"):
+        os.environ.setdefault("OMP_PLACES", "cores")
+        os.environ.setdefault("OMP_PROC_BIND", "close")
+    ensure_worker()
     if args.compare:
         compare()
         raise SystemExit

@@ -110,10 +110,10 @@ static void attention(int i, float *x, float *out) {
     int width = M->arch == CPM ? 256 : 512;
     int pos = M->arch == LFM && i % 4 == 0 ? M->pos % 256 : M->pos;
     float *k = M->layers[i].kv + 2 * width * pos;
-    MV("attn_q", x, q);
-    mat_pair(T("attn_k"), T("attn_v"), x, k, k + width, 0);
-    if (M->arch != QWEN)
-        MV("attn_gate", x, g);
+    Tensor *weights[] = {T("attn_q"), T("attn_k"), T("attn_v"),
+                         M->arch == QWEN ? NULL : T("attn_gate")};
+    float *outputs[] = {q, k, k + width, g};
+    attention_projections(weights, outputs, x, M->arch == QWEN ? 3 : 4);
     attend(i, x, q, g, a);
     MV("attn_output", a, out);
 }
@@ -159,9 +159,12 @@ static void attention_prompt(int i, float batch[][4 * D], int count) {
         }
     }
 }
-static void ffn(Tensor *gate, Tensor *up, Tensor *down, int expert, float *x, float *out) {
+static void ffn(Tensor *gate, Tensor *up, Tensor *down, int expert, float *x, float *out, const PairInput *pair) {
     float a[8192], b[8192];
-    mat_pair(gate, up, x, a, b, expert);
+    if (pair)
+        prepared_pair(gate, up, x, a, b, expert, pair);
+    else
+        mat_pair(gate, up, x, a, b, expert);
     for (int j = 0; j < gate->m; j++)
         a[j] = silu(a[j]) * b[j];
     mat(down, a, out, expert);
@@ -196,7 +199,7 @@ static void route(int i, float *x, int *selected, float *weights) {
 }
 
 static void shared_expert(int i, float *x, float *out) {
-    ffn(T("ffn_gate_shexp"), T("ffn_up_shexp"), T("ffn_down_shexp"), 0, x, out);
+    ffn(T("ffn_gate_shexp"), T("ffn_up_shexp"), T("ffn_down_shexp"), 0, x, out, NULL);
     if (M->arch == QWEN) {
         float w = sigmoid(dot(x, W("ffn_gate_inp_shexp"), D));
         for (int j = 0; j < D; j++)
@@ -209,9 +212,30 @@ static void moe(int i, float *x, float *out) {
     float weights[16], expert[16][D];
     route(i, x, selected, weights);
     Tensor *gate = T("ffn_gate_exps"), *up = T("ffn_up_exps"), *down = T("ffn_down_exps");
+    // Observe decode only. Admit at most one frequently selected expert
+    // per layer every 32 steps, never copy the full pool of experts.
+    if (M->cache_experts) {
+        Layer *layer = &M->layers[i];
+        for (int j = 0; j < used; ++j)
+            layer->visits[selected[j]]++;
+        if (++layer->calls == 32) {
+            int best = 0;
+            for (int e = 1; e < gate->z; ++e)
+                if (layer->visits[e] > layer->visits[best]) best = e;
+            if (layer->visits[best] >= 16) {
+                pack_projection(gate, best);
+                pack_projection(up, best);
+                pack_projection(down, best);
+            }
+            memset(layer->visits, 0, sizeof layer->visits);
+            layer->calls = 0;
+        }
+    }
+    PairInput pair;
+    prepare_pair(gate, up, x, &pair);
 #pragma omp parallel for schedule(static)
     for (int j = 0; j < used; j++)
-        ffn(gate, up, down, selected[j], x, expert[j]);
+        ffn(gate, up, down, selected[j], x, expert[j], &pair);
     shared_expert(i, x, out);
     for (int j = 0; j < used; j++)
         for (int k = 0; k < D; k++)
@@ -245,7 +269,7 @@ static void moe_prompt(int i, float batch[][4 * D], int count, float *results) {
             continue;
         if (len == 1) {
             int slot = slots[e][0];
-            ffn(gate, up, down, e, x[slot / used], results + slot * D);
+            ffn(gate, up, down, e, x[slot / used], results + slot * D, NULL);
             continue;
         }
         float input[16 * D], a[16 * 512], b[16 * 512];
@@ -279,7 +303,7 @@ static void dense_prompt(int i, float batch[][4 * D], int count) {
         norm(input + t * D, batch[t], W("ffn_norm"), D);
     batch_mat(T("ffn_gate"), input, gate, count);
     batch_mat(T("ffn_up"), input, up, count);
-#pragma omp parallel for
+#pragma omp parallel for schedule(static, 256)
     for (int j = 0; j < count * hidden; j++)
         gate[j] = silu(gate[j]) * up[j];
     batch_mat(T("ffn_down"), gate, input, count);
@@ -333,7 +357,7 @@ void forward(const int *ids, int count, bool logits, atomic_bool *cancel) {
                 norm(y, x, part ? W("ffn_norm") : W("attn_norm"), D);
             if (part) {
                 if (lfm || (!qwen && !i))
-                    ffn(T("ffn_gate"), T("ffn_up"), T("ffn_down"), 0, y, z);
+                    ffn(T("ffn_gate"), T("ffn_up"), T("ffn_down"), 0, y, z, NULL);
                 else
                     moe(i, y, z);
             } else if (lfm && (i == 0 || i % 2))
@@ -359,7 +383,9 @@ void forward(const int *ids, int count, bool logits, atomic_bool *cancel) {
         qwen_mix(-1, 0, x, y, NULL);
     else
         norm(y, x, (const float *)tensor(-1, "output_norm.weight")->p, D);
-    int always[] = {special("<|im_end|>"), special("<think>"), special("</think>"),
-                    lfm ? 124895 : qwen ? 248044 : 1};
-    output_mat(lfm ? emb : tensor(-1, "output.weight"), y, M->logits, always, 4);
+    Tensor *vocab = lfm ? emb : tensor(-1, "output.weight");
+    if (M->allowed_count)
+        selected_rows(vocab, y, M->logits, M->allowed, M->allowed_count);
+    else
+        mat(vocab, y, M->logits, 0);
 }

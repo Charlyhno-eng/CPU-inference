@@ -10,7 +10,6 @@ Model *model;
 void mini_engine_close(Model *m) {
     for (int j = 0; j < m->nt; j++) {
         free(m->tensors[j].packed);
-        free(m->tensors[j].compact);
     }
     for (int i = 0; i < 2; i++)
         if (m->map[i])
@@ -36,6 +35,7 @@ void mini_engine_close(Model *m) {
     free(m->prefix_state);
     free(m->expert_results);
     free(m->ple);
+    free(m->allowed);
     free(m->logits);
     free(m);
     M = NULL;
@@ -161,13 +161,22 @@ Model *mini_engine_open(const MiniOptions *opt, atomic_bool *cancel, const char 
     if (M->arch == DORY)
         dory_init(cancel);
     else {
-        const char *compact = getenv("CPU_LFM_Q3");
-        if (l && (!compact || !strcmp(compact, "1")))
-            for (int j = 0; j < M->nt && !atomic_load(cancel); j++)
-                prepare_compact(M->tensors + j, cancel);
-        prepare_output(tensor(-1, l ? "token_embd.weight" : "output.weight"), cancel);
-        REQUIRE(!atomic_load(cancel));
+        const char *tiles = getenv("CPU_TILES");
+        bool all = tiles && !strcmp(tiles, "all");
+        bool dense = tiles && !strcmp(tiles, "1");
+        // On this CPU the extra dense copy costs more bandwidth than it
+        // saves at full model size. Keep it available for explicit trials.
+        if (all || (dense && l)) {
+            for (int j = 0; j < M->nt && !atomic_load(cancel); ++j) {
+                Tensor *t = M->tensors + j;
+                if (t->z == 1 && ((l && (t->type == 12 || all)) ||
+                                  (all && !strcmp(t->name, "output.weight"))))
+                    pack_projection(t, 0);
+            }
+        }
+        M->cache_experts = (q && (!tiles || strcmp(tiles, "0"))) || (all && !l);
     }
+    REQUIRE(!atomic_load(cancel));
 #pragma omp parallel
     {
         (void)omp_get_thread_num();
@@ -268,6 +277,40 @@ static int prompt(const char *text, int *ids, bool fresh) {
 }
 MiniResult mini_engine_generate(Model *m, const char *text, atomic_bool *cancel, MiniOutput output,
                            void *data) {
+    return mini_engine_request(m, text, NULL, cancel, output, data);
+}
+
+static bool allowed_rows(Model *m, const MiniRequest *req) {
+    m->allowed_count = 0;
+    if (!req || !req->filter || !req->sparse)
+        return true;
+    if (!m->allowed)
+        m->allowed = malloc(m->nv * sizeof(int));
+    if (!m->allowed)
+        return false;
+    for (int id = 0; id < m->nv; ++id)
+        if (req->filter(m->piece[id], false, req->state) >= 0)
+            m->allowed[m->allowed_count++] = id;
+    return m->allowed_count > 0;
+}
+
+static int constrained(Model *m, const MiniRequest *req, int end, int begin_think, int end_think) {
+    int best = -1;
+    for (int j = 0; j < (m->allowed_count ? m->allowed_count : m->nv); j++) {
+        int id = m->allowed_count ? m->allowed[j] : j;
+        if (id == end || id == begin_think || id == end_think ||
+            (m->arch == CPM && id == 1) || (m->arch == LFM && id == 124895) ||
+            (m->arch == QWEN && id == 248044))
+            continue;
+        if ((best < 0 || m->logits[id] > m->logits[best]) &&
+            (m->allowed_count || req->filter(m->piece[id], false, req->state) >= 0))
+            best = id;
+    }
+    return best;
+}
+
+MiniResult mini_engine_request(Model *m, const char *text, const MiniRequest *req,
+                               atomic_bool *cancel, MiniOutput output, void *data) {
     M = m;
     MiniResult res = {0};
     int ids[MINI_QUESTION_BYTES + 1024];
@@ -277,6 +320,9 @@ MiniResult mini_engine_generate(Model *m, const char *text, atomic_bool *cancel,
     }
     REQUIRE(strlen(text) < MINI_QUESTION_BYTES);
     double start = omp_get_wtime();
+    m->allowed_count = 0;
+    if (!reason() && !allowed_rows(m, req))
+        return (MiniResult){.error = "No legal continuation"};
     int skip = m->prepared;
     int n = prompt(text, ids, !m->pos || skip) - skip;
     if (!skip && m->pos && m->pos + n + 32 >= m->opt.context) {
@@ -308,6 +354,8 @@ MiniResult mini_engine_generate(Model *m, const char *text, atomic_bool *cancel,
             int next = j == budget ? end_think : choose(m);
             if (next == end || next == 124895)
                 next = end_think;
+            if (next == end_think && !allowed_rows(m, req))
+                return (MiniResult){.error = "No legal continuation"};
             forward(&next, 1, true, cancel);
             if (atomic_load(cancel))
                 goto stopped;
@@ -316,9 +364,12 @@ MiniResult mini_engine_generate(Model *m, const char *text, atomic_bool *cancel,
         }
     }
     m->pending = -1;
-    for (int j = 0; j < m->opt.max_tokens; j++) {
+    int limit = req && req->limit > 0 ? req->limit : m->opt.max_tokens;
+    for (int j = 0; j < limit; j++) {
         m->logits[begin_think] = m->logits[end_think] = -1e30f;
-        int best = choose(m);
+        int best = req && req->filter ? constrained(m, req, end, begin_think, end_think) : choose(m);
+        if (best < 0)
+            return (MiniResult){.error = "No legal continuation"};
         if (best == end || (m->arch == CPM && best == 1) || (m->arch == LFM && best == 124895) ||
             (m->arch == QWEN && best == 248044))
             return res;
@@ -328,11 +379,17 @@ MiniResult mini_engine_generate(Model *m, const char *text, atomic_bool *cancel,
         res.stats.tokens = j + 1;
         res.stats.tokens_per_second = j ? j / (now - res.stats.first_seconds) : 0;
         output(m->piece[best], strlen(m->piece[best]), res.stats, data);
-        if (j + 1 == m->opt.max_tokens || m->pos >= m->opt.context) {
+        if (req && req->filter && req->filter(m->piece[best], true, req->state) == 1) {
+            m->pending = best;
+            return res;
+        }
+        if (j + 1 == limit || m->pos >= m->opt.context) {
             m->pending = best;
             res.status = MINI_LIMIT;
             return res;
         }
+        if (!allowed_rows(m, req))
+            return (MiniResult){.error = "No legal continuation"};
         forward(&best, 1, true, cancel);
         if (atomic_load(cancel))
             goto stopped;

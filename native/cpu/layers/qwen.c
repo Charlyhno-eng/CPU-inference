@@ -60,6 +60,7 @@ static void delta_step(int i, float *mix, const float *ba, float *y) {
     Layer *layer = M->layers + i;
     const float *conv = W("ssm_conv1d"), *a = (const float *)tensor(i, "ssm_a")->p,
                 *dt = (const float *)tensor(i, "ssm_dt.bias")->p, *w = W("ssm_norm");
+#pragma omp parallel for schedule(static)
     for (int j = 0; j < 8192; j++) {
         float *v = layer->conv + 4 * j;
         v[0] = v[1];
@@ -80,6 +81,8 @@ static void delta_step(int i, float *mix, const float *ba, float *y) {
         float alpha = ba[32 + h] + dt[h],
               decay = expf(a[h] * (alpha > 20 ? alpha : log1pf(expf(alpha)))),
               beta = sigmoid(ba[h]);
+        // Unroll independent rows without reassociating either dot product.
+#pragma GCC unroll 4
         for (int r = 0; r < 128; r++) {
             float *state = layer->state + (128 * h + r) * 128;
             float corr = beta * (v[r] - decay * dot(state, k, 128));
@@ -100,8 +103,14 @@ static void delta_step(int i, float *mix, const float *ba, float *y) {
 // Project the prompt together, but update the recurrent state in order.
 void qwen_delta(int i, float *x, float *out, int count) {
     float mix[count * 12288], ba[count * 64], y[count * 4096];
-    batch_mat(T("attn_qkv_gate"), x, mix, count);
-    batch_mat(T("ssm_beta_alpha"), x, ba, count);
+    if (count == 1) {
+        Tensor *weights[] = {T("attn_qkv_gate"), T("ssm_beta_alpha")};
+        float *outputs[] = {mix, ba};
+        attention_projections(weights, outputs, x, 2);
+    } else {
+        batch_mat(T("attn_qkv_gate"), x, mix, count);
+        batch_mat(T("ssm_beta_alpha"), x, ba, count);
+    }
     for (int t = 0; t < count; t++)
         delta_step(i, mix + t * 12288, ba + t * 64, y + t * 4096);
     batch_mat(T("ssm_out"), y, out, count);

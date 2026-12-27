@@ -13,7 +13,9 @@ typedef struct {
     char name[96];
     int n, m, z, type, stride;
     const Byte *p;
-    void *packed, *compact;
+    void *packed;
+    int packed_expert;
+    bool balance_rows;
 } Tensor;
 typedef struct {
     char *s;
@@ -21,6 +23,7 @@ typedef struct {
 } Entry;
 typedef struct {
     float *kv, *state, *conv, *pool;
+    unsigned char visits[256], calls;
 } Layer;
 struct MiniEngine {
     MiniOptions opt;
@@ -36,6 +39,8 @@ struct MiniEngine {
     char **piece;
     uint64_t mult[3], offset[16], mod[16];
     float *ple, *logits, *expert_results;
+    int *allowed, allowed_count;
+    bool cache_experts;
     MiniProgress progress;
     void *data;
     jmp_buf fail;

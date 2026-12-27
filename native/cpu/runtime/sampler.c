@@ -1,6 +1,6 @@
 #include "sampler.h"
 
-// Preserve LFM3ngine's chat settings without a sampler runtime. Benchmarks
+// Apply the LFM3 chat settings directly. Benchmarks
 // always choose the maximum logit. Only generated tokens enter the penalty window.
 int choose(Model *m) {
     float *scores = m->logits;

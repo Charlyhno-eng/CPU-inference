@@ -22,16 +22,10 @@ static int check_projections(void) {
     mat_pair(&t, &t, x, a, b, 0);
     if (memcmp(a, ref, sizeof a) || memcmp(b, ref, sizeof b))
         return 1;
-    atomic_bool cancel = false;
-    prepare_compact(&t, &cancel);
-    mat(&t, x, a, 0);
-    free(t.compact);
-    t.compact = NULL;
-    for (int r = 0; r < D; r++)
-        if (a[r] != ref[r]) {
-            fprintf(stderr, "Compact row %d: %g != %g\n", r, a[r], ref[r]);
-            return 1;
-        }
+    t.balance_rows = true;
+    mat_pair(&t, &t, x, a, b, 0);
+    if (memcmp(a, ref, sizeof a) || memcmp(b, ref, sizeof b))
+        return 1;
     t.z = 2;
     data[D][16] ^= 0x11;
     expert_mat(&t, x, batch, 5, 1);
@@ -40,11 +34,11 @@ static int check_projections(void) {
         if (memcmp(a, batch + k * D, sizeof a))
             return 1;
     }
-    puts("Paired, compact and grouped projections passed");
+    puts("Paired and grouped projections passed");
     return 0;
 }
 
-static int check_screen(void) {
+static int check_selected(void) {
     // Partial last slice, a zero row and forced stop tokens.
     enum { rows = 1057, stride = D / 256 * 210 };
     static Byte data[rows][stride];
@@ -58,26 +52,50 @@ static int check_screen(void) {
                 data[r][j + k] = rand() & 255;
             data[r][j + 209] = 0x30;
         }
-    atomic_bool cancel = false;
     int special[] = {0, 1000, rows - 1};
     mat(&t, x, ref, 0);
-    unsetenv("CPU_FAST_OUTPUT");
-    prepare_output(&t, &cancel);
-    output_mat(&t, x, screened, special, 3);
-    int seen = 0;
-    for (int r = 0; r < rows; r++)
-        if (screened[r] != -1e30f) {
-            if (screened[r] != ref[r])
-                return 1;
-            seen++;
-        }
+    t.balance_rows = true;
+    mat(&t, x, screened, 0);
+    if (memcmp(ref, screened, sizeof ref)) return 1;
+    selected_rows(&t, x, screened, special, 3);
     for (int j = 0; j < 3; j++)
         if (screened[special[j]] != ref[special[j]])
             return 1;
-    if (t.packed && (seen < 64 || seen > 67))
-        return 1;
-    free(t.packed);
     puts("Vocabulary projection passed");
+    return 0;
+}
+
+// Compare fused and independent projections, including odd Q8 row counts,
+// mixed formats and non-aligned OpenMP partitions.
+static int check_attention(void) {
+    enum { rows = 263, width = 512 };
+    Byte data[rows][544];
+    Tensor q = {.type = 8, .n = width, .m = rows, .z = 1, .stride = 544, .p = data[0]};
+    Tensor k = q;
+    k.m = 128;
+    Tensor v = {.type = 14, .n = width, .m = 64, .z = 1, .stride = 420, .p = data[0]};
+    float x[width], ref[rows], a[rows], b[128], c[64];
+    int ids[rows];
+    for (int i = 0; i < width; ++i)
+        x[i] = (rand() % 255 - 127) * .013f;
+    Byte *bytes = (Byte *)data;
+    for (size_t i = 0; i < sizeof data; ++i)
+        bytes[i] = rand();
+    for (int j = 0; j < v.m * v.stride; j += 210)
+        bytes[j + 209] = 0x31;
+    for (int j = 0; j < rows; ++j) {
+        ids[j] = j;
+        for (int k = 0; k < q.stride; k += 34)
+            data[j][k + 1] = 0x30;
+    }
+    Tensor *weights[] = {&q, &k, &v};
+    float *out[] = {a, b, c};
+    attention_projections(weights, out, x, 3);
+    for (int j = 0; j < 3; j++) {
+        selected_rows(weights[j], x, ref, ids, weights[j]->m);
+        if (memcmp(ref, out[j], weights[j]->m * sizeof(float))) return 1;
+    }
+    puts("Fused attention projections passed");
     return 0;
 }
 
@@ -141,5 +159,5 @@ int main(void) {
         }
         printf("type %d passed\n", t);
     }
-    return check_projections() || check_screen();
+    return check_projections() || check_selected() || check_attention();
 }

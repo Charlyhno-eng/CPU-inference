@@ -217,7 +217,7 @@ form.onsubmit = async (e) => {
     main.scrollTop = main.scrollHeight;
     const decoder = new TextDecoder();
     const submitted = performance.now();
-    let lastPaint = -Infinity, visibleTTFT;
+    let lastPaint = -Infinity, visibleTTFT, painted = 0;
     let raw = '',
         pending = '',
         done = false;
@@ -229,6 +229,7 @@ form.onsubmit = async (e) => {
             if (chunk.done) break;
             const lines = (pending + chunk.value).split('\n');
             pending = lines.pop();
+            let latest;
             for (const line of lines) {
                 const m = JSON.parse(line);
                 if (m.error) throw Error(m.error);
@@ -238,22 +239,34 @@ form.onsubmit = async (e) => {
                 }
                 if (visibleTTFT === undefined && raw.trim())
                     visibleTTFT = (performance.now() - submitted) / 1000;
-                stats.textContent = !raw && m.tokens && !m.done
-                    ? 'Thinking… · ' + m.tokens + ' tokens · CPU ' + m.cpu + '%'
-                    : metrics(m, visibleTTFT);
+                latest = m;
                 done = m.done;
             }
             const now = performance.now();
-            if (visibleTTFT !== undefined && (done || now - lastPaint >= 100)) {
+            // Drain every record, but batch DOM writes and layout reads together.
+            if (!latest || (!done && (document.hidden || now - lastPaint < (contended ? 350 : 150)) && answer.hasChildNodes())) continue;
+            stats.textContent = !raw && latest.tokens && !done
+                ? 'Thinking… · ' + latest.tokens + ' tokens · CPU ' + latest.cpu + '%'
+                : metrics(latest, visibleTTFT);
+            if (done) raw += decoder.decode();
+            if (visibleTTFT !== undefined || done) {
                 const bottom = main.scrollHeight - main.clientHeight - main.scrollTop < 80;
-                renderAnswer(answer, raw);
+                // Keep one text node while streaming. Render Markdown once at completion.
+                if (done || /^\s*<think>/.test(raw)) {
+                    answer.style.whiteSpace = '';
+                    renderAnswer(answer, raw);
+                } else {
+                    answer.style.whiteSpace = 'pre-wrap';
+                    if (!answer.firstChild) answer.append(document.createTextNode(''));
+                    answer.firstChild.appendData(raw.slice(painted));
+                    painted = raw.length;
+                }
                 if (bottom) main.scrollTop = main.scrollHeight;
                 lastPaint = now;
             }
         }
         if (!done) throw Error('Connection lost.');
-        raw += decoder.decode();
-        renderAnswer(answer, raw);
+
         if (raw) {
             current ||= { title: question.slice(0, 90), model: model.value, name, turns: [] };
             current.turns.push({ user: question, assistant: raw, stats: stats.textContent });
@@ -313,6 +326,7 @@ async function library(action) {
 for (const action of ['browse', 'favorite']) $('#' + action).onclick = () => library(action);
 library('models');
 
+let contended = false;
 async function monitor(previous) {
     const display = $('#system');
     try {
@@ -322,6 +336,13 @@ async function monitor(previous) {
             ? Math.round(100 * (1 - (sample.idle - previous.idle) / elapsed)) : '–';
         const gib = (kb) => (kb / 1048576).toFixed(1);
         display.textContent = `CPU ${cpu}% · RAM ${gib(sample.used)} / ${gib(sample.capacity)} GiB`;
+        contended = false;
+        if (busy && elapsed > 0 && sample.worker && sample.worker[0] === previous.worker?.[0]) {
+            const worker = sample.worker[1] - previous.worker[1];
+            const other = (elapsed - (sample.idle - previous.idle) - worker) * sample.cores / elapsed;
+            contended = other >= 1;
+            if (contended) display.textContent += ` · Other CPU ≈ ${other.toFixed(1)} cores`;
+        }
         previous = sample;
     } catch {
         display.textContent = 'CPU – · RAM –';

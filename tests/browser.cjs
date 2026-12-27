@@ -1,9 +1,9 @@
 const assert = require('node:assert/strict');
-const { spawn } = require('node:child_process');
+const { spawn, execFileSync } = require('node:child_process');
 const { once } = require('node:events');
-const { mkdtempSync, rmSync } = require('node:fs');
+const { mkdtempSync, rmSync, readFileSync, readlinkSync } = require('node:fs');
 const { tmpdir } = require('node:os');
-const { join } = require('node:path');
+const { join, basename } = require('node:path');
 const { chromium } = require('playwright-core');
 
 async function run(test) {
@@ -22,9 +22,10 @@ async function run(test) {
         ]);
         const url = message.toString().trim().split(' ').pop();
         browser = await chromium.launch({
+            headless: process.env.HEADED !== '1',
             executablePath: process.env.CHROME || '/usr/bin/google-chrome',
         });
-        await test(browser, url);
+        await test(browser, url, server.pid);
     } finally {
         if (browser) await browser.close();
         server.kill('SIGINT');
@@ -129,10 +130,78 @@ async function history(browser, url) {
     assert.equal(await page.locator('#threads button').count(), 0);
 }
 
+// Measure the actual chat with sampling and Markdown rendering enabled.
+async function throughput(browser, url) {
+    const page = await browser.newPage();
+    await page.goto(url);
+    await page.selectOption('select', 'lfm');
+    await page.waitForSelector('select:enabled');
+    await page.fill('textarea', 'Explain how a rainbow forms and why the colors appear in order. Write 250 words.');
+    await page.press('textarea', 'Enter');
+    await page.waitForSelector('small');
+    await page.waitForFunction(() => {
+        const stats = document.querySelector('small').textContent;
+        return Number(stats.match(/(\d+) tokens/)?.[1]) >= 128 || !document.querySelector('select').disabled;
+    }, null, { timeout: 120000 });
+    if (await page.isDisabled('select')) await page.click('#send');
+    await page.waitForSelector('select:enabled');
+    assert.equal(await page.textContent('#notice'), '');
+    const stats = await page.textContent('small');
+    console.log('LFM3', stats);
+    assert.ok(Number(stats.match(/(\d+) tokens/)?.[1]) >= 128);
+    assert.ok((await page.textContent('.answer')).trim());
+}
+
+// Same executable, prompt, context, seed, sampler and preparation on both paths.
+async function parity(browser, url, pid, backend) {
+    const page = await browser.newPage();
+    await page.goto(url);
+    const question = 'Explain how a rainbow forms and why the colors appear in order. Write 250 words.';
+    const worker = join(__dirname, '../build/cpu-worker');
+    const parse = (data) => {
+        const records = data.toString().trim().split('\n').map((line) => JSON.parse(line));
+        const last = records.at(-1);
+        assert.ok(last.done && !last.error && last.tokens === 128, JSON.stringify(last));
+        return { hex: records.map((r) => r.hex || '').join(''), rate: last.rate };
+    };
+    await page.selectOption('select', backend);
+    await page.waitForSelector('select:enabled');
+    const model = await page.locator('select').getAttribute('title');
+    assert.equal(basename(model), backend === 'cpm' ? 'MiniCPM5-15B-A2.5B-Q6_K.gguf' : 'LFM3-1.7B-Q4_K_M.gguf');
+    const response = page.waitForResponse(url + '/chat');
+    await page.fill('textarea', question);
+    await page.press('textarea', 'Enter');
+    const web = parse(await (await response).body());
+    await page.waitForSelector('select:enabled');
+    const child = readFileSync('/proc/' + pid + '/task/' + pid + '/children', 'utf8').trim();
+    assert.equal(readlinkSync('/proc/' + child + '/exe'), worker);
+    const args = readFileSync('/proc/' + child + '/cmdline', 'utf8').split('\0').slice(1, -1);
+    assert.deepEqual(args, [backend, model, '32000', '--prepare']);
+    assert.ok((await page.textContent('small')).startsWith(web.rate.toFixed(2) + ' tok/s'));
+    await page.click('#unload');
+    await page.waitForSelector('select:enabled');
+    const output = execFileSync(worker, args, {
+        input: Buffer.byteLength(question) + '\n' + question,
+        env: { ...process.env, OMP_PLACES: 'cores', OMP_PROC_BIND: 'close' },
+        timeout: 120000,
+    });
+    const direct = parse(output);
+    assert.equal(web.hex, direct.hex);
+    console.log(model, '128 tokens identical, web', web.rate, 'direct', direct.rate);
+}
+
 async function main() {
     const scenario = process.argv[2];
+    if (['parity', 'parity-cpm'].includes(scenario)) {
+        process.env.CPU_CHAT_REPLAY = '1';
+        process.env.MINI_CONTEXT = '32000';
+        process.env.OMP_PLACES = 'cores';
+        process.env.OMP_PROC_BIND = 'close';
+        return run((browser, url, pid) => parity(browser, url, pid, scenario === 'parity' ? 'lfm' : 'cpm'));
+    }
+    if (scenario === 'throughput') return run(throughput);
     if (scenario && !['chat', 'history'].includes(scenario))
-        throw Error('Usage: node tests/browser.cjs [chat|history]');
+        throw Error('Usage: node tests/browser.cjs [chat|history|throughput|parity|parity-cpm]');
     if (scenario !== 'history') await run(chat);
     if (scenario !== 'chat') await run(history);
 }

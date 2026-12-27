@@ -1,6 +1,6 @@
 #include "avx2.h"
 #include "avx512_k.h"
-#include "avx512_iq3.h"
+#include "tiles.h"
 
 // Row expansion is also the reference path for infrequently used formats.
 void unpack(Tensor *t, int row, float *out) {
@@ -111,13 +111,32 @@ static void quantize(Input *q, const float *x, int n, int type) {
     }
 }
 
-#include "output.h"
-#include "compact.h"
-
 static bool quantized(const Tensor *t) {
     int type = t->type;
     return (type == 14 || type == 12 || type == 13 || type == 18 || type == 21 ||
             type == 23 || type == 8) && t->n % 256 == 0;
+}
+
+// One slot per tensor, populated only between parallel regions.
+bool pack_projection(Tensor *t, int expert) {
+#if defined(__AVX512VNNI__) && defined(__AVX512BW__)
+    int size = tile_bytes(t->type);
+    if (!size || t->n % 256 || t->m % 4 || expert < 0 || expert >= t->z)
+        return false;
+    if (t->packed && t->packed_expert == expert)
+        return true;
+    if (!t->packed)
+        t->packed = malloc((size_t)t->m * (t->n / 256) * size);
+    if (!t->packed)
+        return false;
+    pack_rows(t, expert, t->packed);
+    t->packed_expert = expert;
+    return true;
+#else
+    (void)t;
+    (void)expert;
+    return false;
+#endif
 }
 
 // A row is independent of the OpenMP scheduling policy. Expert workers
@@ -131,6 +150,25 @@ static void project_rows(Tensor *t, const float *x, float *out, int expert, int 
     // whole slice, so each kernel can retain its constants across rows.
     if (count == 1 && use) {
         const Byte *base = t->p + (size_t)expert * t->m * t->stride;
+        if (type == 8)
+            for (; begin + 2 <= end; begin += 2)
+                two_q8(base + (size_t)begin * t->stride, t->stride, inputs[0], n, out + begin);
+        if (t->packed && t->packed_expert == expert && begin % 4 == 0) {
+            const Byte *packed = t->packed;
+#define TILES(fmt)                                                                        \
+    case fmt:                                                                             \
+        for (; begin + 4 <= end; begin += 4)                                              \
+            four_rows(packed + (size_t)begin * (n / 256) * tile_bytes(fmt), inputs[0],    \
+                      out + begin, n / 256, fmt);                                         \
+        break
+            switch (type) {
+                TILES(12);
+                TILES(14);
+                TILES(18);
+                TILES(21);
+            }
+#undef TILES
+        }
 #define DECODE(fmt, kernel)                                               \
     case fmt:                                                             \
         for (int r = begin; r < end; r++) {                               \
@@ -223,6 +261,14 @@ static void project_rows(Tensor *t, const float *x, float *out, int expert, int 
 
 static void project(Tensor *t, const float *x, float *out, int expert, int count,
                     const Input inputs[][32]) {
+    // A browser sharing a core can delay its entire static slice. Keep
+    // contiguous runs for prefetching and never split a dot product.
+    if (t->balance_rows && count == 1 && t->m >= 1024 && !omp_in_parallel()) {
+#pragma omp parallel for schedule(dynamic, 1)
+        for (int r = 0; r < t->m; r += 64)
+            project_rows(t, x, out, expert, count, inputs, r, r + 64 < t->m ? r + 64 : t->m);
+        return;
+    }
     if (t->m < 128 || omp_in_parallel()) {
         project_rows(t, x, out, expert, count, inputs, 0, t->m);
         return;
@@ -235,12 +281,6 @@ static void project(Tensor *t, const float *x, float *out, int expert, int count
 }
 
 void mat(Tensor *t, const float *x, float *out, int expert) {
-#if defined(__GFNI__) && defined(__AVX512VNNI__) && defined(__AVX512BW__)
-    if (t->compact) {
-        compact_mat(t, x, out);
-        return;
-    }
-#endif
     Input inputs[1][32];
     if (quantized(t))
         quantize(inputs[0], x, t->n, t->type);
@@ -261,7 +301,7 @@ void batch_mat(Tensor *t, const float *x, float *out, int count) {
 
 // Paired projections share an activation and, for routed layers, the expert index.
 void mat_pair(Tensor *gate, Tensor *up, const float *x, float *a, float *b, int expert) {
-    if (gate->compact || up->compact || gate->type != up->type
+    if (gate->type != up->type
          || gate->n != up->n || gate->m != up->m) {
         mat(gate, x, a, expert);
         mat(up, x, b, expert);
@@ -275,11 +315,68 @@ void mat_pair(Tensor *gate, Tensor *up, const float *x, float *a, float *b, int 
         project_rows(up, x, b, expert, 1, inputs, 0, up->m);
         return;
     }
+    if (!gate->balance_rows) {
+#pragma omp parallel
+        {
+            int id = omp_get_thread_num(), team = omp_get_num_threads();
+            int start = gate->m * id / team, end = gate->m * (id + 1) / team;
+            project_rows(gate, x, a, expert, 1, inputs, start, end);
+            project_rows(up, x, b, expert, 1, inputs, start, end);
+        }
+        return;
+    }
+#pragma omp parallel for schedule(dynamic, 1)
+    for (int start = 0; start < gate->m; start += 64) {
+        int end = start + 64 < gate->m ? start + 64 : gate->m;
+        project_rows(gate, x, a, expert, 1, inputs, start, end);
+        project_rows(up, x, b, expert, 1, inputs, start, end);
+    }
+}
+
+// A grammar can enumerate the full legal set. The caller only reads those logits.
+void selected_rows(Tensor *t, const float *x, float *out, const int *ids, int count) {
+    Input input[1][32];
+    if (quantized(t))
+        quantize(input[0], x, t->n, t->type);
+    for (int j = 0; j < count; ++j)
+        project_rows(t, x, out, 0, 1, input, ids[j], ids[j] + 1);
+}
+
+// The routed experts all see the same activation. The caller owns this
+// read-only scratch for one layer and reduces the results in route order.
+void prepare_pair(Tensor *gate, Tensor *up, const float *x, PairInput *pair) {
+    if (quantized(gate))
+        quantize(pair->g[0], x, gate->n, gate->type);
+    if (up->type != gate->type && quantized(up))
+        quantize(pair->u[0], x, up->n, up->type);
+}
+
+void prepared_pair(Tensor *gate, Tensor *up, const float *x, float *a, float *b,
+                   int expert, const PairInput *pair) {
+    project_rows(gate, x, a, expert, 1, pair->g, 0, gate->m);
+    project_rows(up, x, b, expert, 1, gate->type == up->type ? pair->g : pair->u, 0, up->m);
+}
+
+// All projections use the same normalized input. Reuse its quantization
+// when formats match and pay one parallel region for the entire group.
+void attention_projections(Tensor **weights, float **outputs, const float *x, int count) {
+    Input input[4][32];
+    int source[4];
+    for (int j = 0; j < count; ++j) {
+        Tensor *t = weights[j];
+        int k = 0;
+        while (k < j && weights[k]->type != t->type) ++k;
+        source[j] = k;
+        if (k == j && quantized(t))
+            quantize(input[k], x, t->n, t->type);
+    }
 #pragma omp parallel
     {
         int id = omp_get_thread_num(), team = omp_get_num_threads();
-        int start = gate->m * id / team, end = gate->m * (id + 1) / team;
-        project_rows(gate, x, a, expert, 1, inputs, start, end);
-        project_rows(up, x, b, expert, 1, inputs, start, end);
+        for (int j = 0; j < count; ++j) {
+            Tensor *t = weights[j];
+            project_rows(t, x, outputs[j], 0, 1, &input[source[j]],
+                         t->m * id / team, t->m * (id + 1) / team);
+        }
     }
 }

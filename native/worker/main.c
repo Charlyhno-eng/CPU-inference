@@ -49,6 +49,11 @@ int main(int argc, char **argv) {
     MiniOptions options = {.model_path = argv[2], .context = atoi(argv[3]),
         .max_tokens = lfm ? 4096 : 1024, .seed = UINT32_MAX,
         .prepare_prompt = prepare};
+    // Reproducible browser/direct comparisons retain the normal chat sampler.
+    if (getenv("CPU_CHAT_REPLAY") && !strcmp(getenv("CPU_CHAT_REPLAY"), "1")) {
+        options.seed = 42;
+        options.max_tokens = 128;
+    }
     if (bench) {
         options.greedy = true;
         options.seed = 42;

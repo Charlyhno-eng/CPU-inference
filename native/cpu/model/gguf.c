@@ -103,6 +103,33 @@ Tensor *tensor(int i, const char *name) {
     REQUIRE(t);
     return t;
 }
+// Dense LFM reads the entire model every token. Use large anonymous pages
+// only with ample headroom for the temporary copy and the KV cache.
+static void *dense_pages(void *base, size_t len) {
+#ifdef MADV_HUGEPAGE
+    if (len > (2ULL << 30) || getenv("CPU_NO_THP")) return base;
+    FILE *f = fopen("/proc/meminfo", "r");
+    if (!f) return base;
+    char line[128];
+    unsigned long available = 0;
+    while (fgets(line, sizeof line, f))
+        if (sscanf(line, "MemAvailable: %lu", &available) == 1) break;
+    fclose(f);
+    if (available < 3 * (len / 1024)) return base;
+    void *copy = mmap(NULL, len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (copy == MAP_FAILED) return base;
+    if (madvise(copy, len, MADV_HUGEPAGE) == 0) {
+        memcpy(copy, base, len);
+        if (mprotect(copy, len, PROT_READ) == 0) {
+            munmap(base, len);
+            return copy;
+        }
+    }
+    munmap(copy, len);
+#endif
+    return base;
+}
+
 void load_model(const char *path, int shard) {
     int fd = open(path, O_RDONLY);
     REQUIRE(fd >= 0);
@@ -140,8 +167,14 @@ void load_model(const char *path, int shard) {
         t->stride = t->n * bytes[t->type] / 256;
     }
     take(&r, (-(uintptr_t)r.p) & 31);
+    if (!shard && M->arch == LFM) {
+        size_t start = r.p - (Byte *)base;
+        M->map[shard] = dense_pages(base, len);
+        r = (Reader){(Byte *)M->map[shard] + start, (Byte *)M->map[shard] + len};
+    }
     for (size_t j = 0; j < n; j++) {
         Tensor *t = M->tensors + M->nt++;
+        t->balance_rows = M->arch == LFM;
         Reader data = r;
         take(&data, offsets[j]);
         t->p = take(&data, (size_t)t->stride * t->m * t->z);
