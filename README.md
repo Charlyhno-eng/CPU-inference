@@ -1,4 +1,4 @@
-![CPU inference](banner.svg)
+![CPU inference](docs/banner.svg)
 
 # CPU inference
 
@@ -12,7 +12,7 @@ The launcher compiles the worker for your CPU and opens [the local chat](http://
 
 ## Models and chat
 
-Open a trusted GGUF with the folder button (Zenity or KDialog), or put these files under `~/Documents/Autres/IA-models`. Keep both Qwen4 shards together. Open LFM3-1.7B-Uncensored-AD-Q4_K_M.gguf manually.
+Open a trusted GGUF with the folder button (Zenity or KDialog), or put these files in the project’s `models/` directory. Set `CPU_MODELS` to use another directory. Keep both Qwen4 shards together. Open LFM3-1.7B-Uncensored-AD-Q4_K_M.gguf manually.
 
 | Architecture | Default file |
 | --- | --- |
@@ -31,7 +31,7 @@ LFM3, MiniCPM5 and Qwen4 use the original GGUF weight values. They share CPU ker
 
 All models use FP16 storage for attention keys and values and FP32 attention arithmetic. Adjacent heads share reads from the cache. Rounding can affect generated text. The context limit is 16,384 tokens for Qwen4 and 32,000 for the other models.
 
-The server checks the native build at startup, on model selection and before each question. It replaces the worker between turns if the executable or weights change. See [developer notes](tests/README.md) for benchmark and verification details.
+The server checks the native build at startup, on model selection and before each question. It replaces the worker between turns if the executable or weights change. See [developer notes](docs/development.md) for benchmark and verification details.
 
 ## Scope and provenance
 

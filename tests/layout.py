@@ -7,7 +7,7 @@ import sys
 
 root = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(root))
-from library import identify
+from backend.library import identify
 
 header = struct.pack("<4sIQQ", b"GGUF", 3, 1, 0)
 with tempfile.TemporaryDirectory() as directory:

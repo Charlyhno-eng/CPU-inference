@@ -8,14 +8,14 @@ import subprocess
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from server import FILES, MODELS, ROOT
+from backend.server import FILES, MODELS, ROOT
 
 models = {**FILES, "ad": "LFM3-1.7B-Uncensored-AD-Q4_K_M.gguf"}
 checks = [
-    ("Quelle est la capitale du Portugal ? Réponds uniquement par le nom.", r"\bLisbonne\b"),
-    ("Dans quel pays se trouve cette ville ? Un seul mot.", r"\bPortugal\b"),
-    ("Calcule 17 × 6. Réponds avec le résultat seul.", r"\b102\b"),
-    ("Translate the word 'chat' from French to English. One word.", r"\bcat\b"),
+    ("What is the capital of Portugal? Give only the name.", r"\bLisbon\b"),
+    ("Which country is that city in? One word.", r"\bPortugal\b"),
+    ("Calculate 17 × 6. Give only the result.", r"\b102\b"),
+    ("Translate the English word 'cat' into Spanish. One word.", r"\bgato\b"),
 ]
 
 

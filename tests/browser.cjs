@@ -67,7 +67,7 @@ async function chat(browser, url) {
             });
             await page.fill('textarea', 'Write a long story about this city.');
             await page.press('textarea', 'Enter');
-            await page.waitForSelector('small:last-child:has-text("tok/s")');
+            await page.waitForFunction(() => window.firstCPU !== undefined);
             assert.ok((await page.evaluate(() => window.firstCPU)) > 0);
             await page.click('#send');
             await page.waitForSelector('select:enabled');

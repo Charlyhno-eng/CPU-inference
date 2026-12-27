@@ -31,6 +31,10 @@ void mini_engine_close(Model *m) {
     free(m);
     M = NULL;
 }
+static size_t conv_floats(const Model *m) {
+    return m->arch == LFM ? 7 * D : 4 * 8192;
+}
+
 // A fresh chat may reuse the fixed system prefix. Full attention and
 // complete Qwen index blocks are append-only. Save just the recurrent
 // state and local attention rows that later tokens can overwrite.
@@ -41,7 +45,7 @@ static size_t prefix_state(Model *m, int length, float *snapshot, bool restore) 
         void *parts[] = {l->conv, l->state, i == 0 ? m->ple : NULL,
                           m->arch == LFM && i % 4 == 0 ? l->kv : NULL};
         // Snapshot offsets are in float-sized units, including packed KV rows.
-        size_t counts[] = {8192 * 4, 32 * 128 * 128, 10 * 4 * D,
+        size_t counts[] = {conv_floats(m), 32 * 128 * 128, 10 * 4 * D,
                            (size_t)length * (m->kv_fp16 ? 512 : 1024)};
         for (int j = 0; j < 4; j++) {
             if (!parts[j])
@@ -80,7 +84,7 @@ void mini_engine_reset(Model *m) {
         if (l->state)
             memset(l->state, 0, 32 * 128 * 128 * sizeof(float));
         if (l->conv)
-            memset(l->conv, 0, 8192 * 4 * sizeof(float));
+            memset(l->conv, 0, conv_floats(m) * sizeof(float));
     }
 }
 static int prompt(const char *text, int *ids, bool fresh);
@@ -129,7 +133,7 @@ Model *mini_engine_open(const MiniOptions *opt, atomic_bool *cancel, const char 
     for (int i = 0; i < (M->arch == DORY ? 0 : q ? 40 : l ? 24 : 28); i++) {
         Layer *a = M->layers + i;
         if (q ? i % 4 != 3 : l && (i == 0 || i % 2)) {
-            a->conv = calloc(8192 * 4, 4);
+            a->conv = calloc(conv_floats(M), sizeof(float));
             REQUIRE(a->conv);
             if (q) {
                 a->state = calloc(32 * 128 * 128, 4);
@@ -244,12 +248,11 @@ static int prompt(const char *text, int *ids, bool fresh) {
         ids[n++] = start;
         n += encode(
             M->arch == LFM
-                ? "system\nRéponds dans la langue du dernier message, sauf demande contraire. Si "
-                  "la question est en français, réponds en français. Respecte le contexte, le "
-                  "format et la longueur demandés. Vérifie ton raisonnement. Pour une question "
-                  "ouverte, développe ta réponse en plusieurs étapes. Explique chaque point "
-                  "important puis illustre par un exemple concret si utile. Utilise Markdown "
-                  "si pertinent. Évite les répétitions et les conjectures."
+                ? "system\nRespond in the language of the latest message unless asked otherwise. "
+                  "Respect the context, requested format and length. Check your reasoning. "
+                  "For open-ended questions, develop your answer in several steps. Explain "
+                  "each key point and give a concrete example when useful. Use Markdown "
+                  "where appropriate. Avoid repetition and speculation."
                 : "system\nRespond in the language of the latest user message, even if it contains "
                   "foreign terms. French questions get French answers, Spanish questions get "
                   "Spanish answers, and so on. Follow explicit requests for a different language. "

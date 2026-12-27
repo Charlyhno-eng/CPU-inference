@@ -1,4 +1,3 @@
-from library import Library, identify
 import json
 import os
 from pathlib import Path
@@ -8,8 +7,18 @@ import threading
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-ROOT = Path(__file__).resolve().parent
-MODELS = Path(os.getenv("CPU_MODELS", Path.home() / "Documents/Autres/IA-models"))
+from .library import Library, identify
+
+ROOT = Path(__file__).resolve().parents[1]
+WEB = ROOT / "web"
+ASSETS = {
+    "/": ("index.html", "text/html"),
+    "/styles.css": ("styles.css", "text/css"),
+    "/app.js": ("app.js", "text/javascript"),
+    "/markdown.js": ("vendor/markdown-it.min.js", "text/javascript"),
+    "/logo.svg": ("logo.svg", "image/svg+xml"),
+}
+MODELS = Path(os.getenv("CPU_MODELS", ROOT / "models"))
 FILES = {
     "dory": "NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16.gguf",
     "lfm": "LFM3-1.7B-Q4_K_M.gguf",
@@ -149,12 +158,11 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
 
     def do_GET(self):
-        files = {"/markdown.js": ("vendor/markdown-it.min.js", "text/javascript"), "/logo.svg": ("logo.svg", "image/svg+xml"), "/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascript")}
-        if self.path not in files or self.headers.get("Host") != self.server.host:
+        if self.path not in ASSETS or self.headers.get("Host") != self.server.host:
             return self.send_error(404)
-        name, mime = files[self.path]
+        name, mime = ASSETS[self.path]
         self.headers_for(mime)
-        self.wfile.write((ROOT / name).read_bytes())
+        self.wfile.write((WEB / name).read_bytes())
 
     def do_POST(self):
         if (self.headers.get("Host") != self.server.host or

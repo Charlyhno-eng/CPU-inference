@@ -8,4 +8,4 @@ if [ "$#" -ne 0 ]; then
     echo "Usage: ./cpu-inference" >&2
     exit 2
 fi
-exec python3 server.py
+exec python3 -m backend.server

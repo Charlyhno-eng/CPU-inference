@@ -13,7 +13,7 @@ typedef struct MiniEngine MiniEngine;
 
 typedef struct {
     const char *model_path;
-    int threads; // Zero selects a thread count of four.
+    int threads; // Zero selects automatic prompt and decode team sizes.
     int context;
     int max_tokens;
     uint32_t seed;

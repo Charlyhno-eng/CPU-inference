@@ -378,7 +378,8 @@ void forward(const int *ids, int count, bool logits, atomic_bool *cancel) {
             for (int j = 1; j < 4; j++)
                 memcpy(x + j * D, x, D * 4);
     }
-    for (int i = 0; i < (lfm ? 24 : qwen ? 40 : 28); i++) {
+    int layers = lfm ? 24 : qwen ? 40 : 28;
+    for (int i = 0; i < layers; i++) {
         M->pos = base;
         if (atomic_load(cancel))
             return;
@@ -393,6 +394,10 @@ void forward(const int *ids, int count, bool logits, atomic_bool *cancel) {
                 shortconv_prompt(i, batch, count);
             else
                 attention_prompt(i, batch, count);
+            // The final layer has committed its history. Its feed-forward
+            // output is only consumed when this batch needs logits.
+            if (!logits && i == layers - 1)
+                break;
             if (lfm || (!qwen && !i))
                 dense_prompt(i, batch, count);
             else

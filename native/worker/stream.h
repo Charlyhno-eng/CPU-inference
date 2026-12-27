@@ -7,7 +7,7 @@ typedef struct {
     double wall, cpu, percent, rss, last_emit;
     char buffer[8192];
     size_t buffered;
-    bool visible;
+    bool visible, prompt_sampled;
 } Stream;
 
 double seconds(clockid_t id);

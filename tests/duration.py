@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from server import ROOT, MODELS, FILES
+from backend.server import ROOT, MODELS, FILES
 FILES = {**FILES, 'ad': 'LFM3-1.7B-Uncensored-AD-Q4_K_M.gguf'}
 
 

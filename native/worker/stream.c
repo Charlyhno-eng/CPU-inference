@@ -70,7 +70,8 @@ void stream_output(const char *p, size_t n, MiniStats stats, void *data) {
 
 void stream_progress(int count, int total, double elapsed, void *data) {
     Stream *s = data;
-    resources(s, false);
+    resources(s, !s->prompt_sampled);
+    s->prompt_sampled = true;
     printf("{\"prompt\":%d,\"total\":%d,\"speed\":%.1f,\"ram\":%.1f,\"cpu\":%.0f}\n",
            count, total, elapsed > 0 ? count / elapsed : 0, s->rss, s->percent);
     fflush(stdout);
@@ -78,6 +79,7 @@ void stream_progress(int count, int total, double elapsed, void *data) {
 
 void stream_begin(Stream *s) {
     s->visible = false;
+    s->prompt_sampled = false;
     s->last_emit = 0;
     s->buffered = 0;
     resources(s, true);

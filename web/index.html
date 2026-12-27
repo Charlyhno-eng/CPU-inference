@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>CPU inference</title>
+    <link rel="icon" href="/logo.svg" />
+    <link rel="stylesheet" href="/styles.css" />
+    <body class="empty">
+        <aside inert>
+            <nav>History<button id="close" aria-label="Close history">✕</button></nav>
+            <div id="threads"></div>
+        </aside>
+        <header>
+            <div class="brand">
+                <button id="panel" title="History" aria-label="History" aria-expanded="false">
+                    <svg viewBox="0 0 24 24">
+                        <rect x="3" y="4" width="18" height="16" rx="3" />
+                        <path d="M9 4v16" />
+                    </svg></button
+                ><img src="/logo.svg" width="29" alt="" />CPU inference
+            </div>
+            <span id="system" title="System CPU and memory usage">CPU – · RAM –</span>
+            <nav>
+                <button id="unload" title="Unload model" aria-label="Unload model">
+                    <svg viewBox="0 0 24 24"><path d="M12 2v10M6 5a9 9 0 1 0 12 0" /></svg>
+                </button>
+                <button id="fresh" aria-label="New chat">
+                    <svg viewBox="0 0 24 24"><path d="M12 4v16M4 12h16" /></svg>New chat
+                </button>
+            </nav>
+        </header>
+        <main>
+            <div id="intro">
+                <canvas aria-hidden="true"></canvas><img src="/logo.svg" width="66" alt="" />
+                <h1>What’s on your mind?</h1>
+            </div>
+            <div id="chat"></div>
+        </main>
+        <footer>
+            <form>
+                <textarea rows="1" placeholder="Ask anything" aria-label="Message" autofocus></textarea>
+                <div class="tools">
+                    <div class="pick"><select aria-label="Model"></select></div>
+                    <button type="button" id="favorite" title="Favorite" aria-label="Favorite">
+                        <svg viewBox="0 0 24 24">
+                            <path d="m12 2 3.1 6.4 7 1-5 5 1.2 7-6.3-3.3-6.3 3.3 1.2-7-5-5 7-1z" />
+                        </svg>
+                    </button>
+                    <button type="button" id="browse" title="Open GGUF file" aria-label="Open GGUF file">
+                        <svg viewBox="0 0 24 24"><path d="M3 19V5h7l2 3h8v3M3 19h16l3-8H6z" /></svg>
+                    </button>
+                    <button id="send" aria-label="Send">
+                        <svg viewBox="0 0 24 24"><path d="M12 20V4m-7 7 7-7 7 7" /></svg>
+                    </button>
+                </div>
+            </form>
+            <div id="notice" role="alert"></div>
+        </footer>
+        <script src="/markdown.js"></script>
+        <script src="/app.js"></script>
+    </body>
+</html>
