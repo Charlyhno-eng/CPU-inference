@@ -1,5 +1,4 @@
 from library import Library, identify
-import argparse
 import json
 import os
 from pathlib import Path
@@ -238,26 +237,18 @@ class Handler(BaseHTTPRequestHandler):
             engine.lock.release()
 
 
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser(prog="CPU inference")
-    parser.add_argument("--no-browser", action="store_true")
-    parser.add_argument("--compare", action="store_true")
-    parser.add_argument("--port", type=int, default=8765)
-    args = parser.parse_args()
-    # Direct Python launches need the same physical-core placement as the launcher.
+def serve(port=8765, open_browser=True):
+    global library
     if not os.getenv("CPU_NO_PIN"):
         os.environ.setdefault("OMP_PLACES", "cores")
         os.environ.setdefault("OMP_PROC_BIND", "close")
     ensure_worker()
-    if args.compare:
-        compare()
-        raise SystemExit
     library = Library(MODELS, FILES)
-    with ThreadingHTTPServer(("127.0.0.1", args.port), Handler) as server:
+    with ThreadingHTTPServer(("127.0.0.1", port), Handler) as server:
         server.host = f"127.0.0.1:{server.server_port}"
         url = "http://" + server.host
         print("CPU inference ·", url, flush=True)
-        if not args.no_browser:
+        if open_browser:
             threading.Thread(target=webbrowser.open, args=(url,), daemon=True).start()
         try:
             server.serve_forever()
@@ -265,3 +256,7 @@ if __name__ == "__main__":
             pass
         finally:
             engine.close()
+
+
+if __name__ == "__main__":
+    serve()

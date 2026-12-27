@@ -2,7 +2,8 @@
 #include "../model/model.h"
 #include "../kernels/quant.h"
 
-#define MV(s, x, y) mat(T(s), x, y, 0)
+#define LAYER(key) (M->weights[i + 1].key)
+#define VEC(key) ((const float *)LAYER(key)->p)
 
 static inline float sigmoid(float x) { return 1.f / (1.f + expf(-x)); }
 static inline float silu(float x) { return x * sigmoid(x); }

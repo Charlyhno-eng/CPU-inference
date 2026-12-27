@@ -359,8 +359,8 @@ void prepared_pair(Tensor *gate, Tensor *up, const float *x, float *a, float *b,
 
 // All projections use the same normalized input. Reuse its quantization
 // when formats match and pay one parallel region for the entire group.
-void attention_projections(Tensor **weights, float **outputs, const float *x, int count) {
-    Input input[4][32];
+void grouped_projections(Tensor **weights, float **outputs, const float *x, int count, int tokens) {
+    Input input[count][tokens][32];
     int source[4];
     for (int j = 0; j < count; ++j) {
         Tensor *t = weights[j];
@@ -368,15 +368,44 @@ void attention_projections(Tensor **weights, float **outputs, const float *x, in
         while (k < j && weights[k]->type != t->type) ++k;
         source[j] = k;
         if (k == j && quantized(t))
-            quantize(input[k], x, t->n, t->type);
+            for (int b = 0; b < tokens; b++)
+                quantize(input[k][b], x + b * t->n, t->n, t->type);
     }
 #pragma omp parallel
     {
         int id = omp_get_thread_num(), team = omp_get_num_threads();
         for (int j = 0; j < count; ++j) {
             Tensor *t = weights[j];
-            project_rows(t, x, outputs[j], 0, 1, &input[source[j]],
+            project_rows(t, x, outputs[j], 0, tokens, input[source[j]],
                          t->m * id / team, t->m * (id + 1) / team);
         }
     }
+}
+
+// Dense decode only. Each block owns a complete activation quantization
+// group. The implicit barrier makes every group visible to the down rows.
+bool dense_ffn(Tensor *gate, Tensor *up, Tensor *down, const float *x, float *out) {
+    if (gate->n != D || up->n != D || gate->m != up->m || gate->m != down->n ||
+        gate->m > 8192 || gate->m % 256 || down->m != D || gate->type != up->type ||
+        !quantized(gate) || !quantized(down))
+        return false;
+    Input input[1][32], hidden[1][32];
+    float a[8192];
+    quantize(input[0], x, gate->n, gate->type);
+#pragma omp parallel
+    {
+        float b[8192];
+#pragma omp for schedule(dynamic, 1)
+        for (int start = 0; start < gate->m; start += 256) {
+            project_rows(gate, x, a, 0, 1, input, start, start + 256);
+            project_rows(up, x, b, 0, 1, input, start, start + 256);
+            for (int j = start; j < start + 256; ++j)
+                a[j] = a[j] * (1.f / (1.f + expf(-a[j]))) * b[j];
+            quantize(hidden[0] + start / 256, a + start, 256, down->type);
+        }
+#pragma omp for schedule(dynamic, 1) nowait
+        for (int start = 0; start < down->m; start += 64)
+            project_rows(down, a, out, 0, 1, hidden, start, start + 64);
+    }
+    return true;
 }

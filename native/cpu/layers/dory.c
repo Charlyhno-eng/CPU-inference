@@ -1,3 +1,4 @@
+#include "../kernels/kv.h"
 #include "../kernels/quant.h"
 #include "../model/model.h"
 #include "network.h"
@@ -263,7 +264,8 @@ void dory_init(atomic_bool *cancel) {
             WEIGHT("attn_k", H, 1024);
             WEIGHT("attn_v", H, 1024);
             WEIGHT("attn_output", H, H);
-            a->kv = calloc((size_t)M->opt.context * 2048, sizeof(float));
+            a->kv = calloc((size_t)M->opt.context * 2048,
+                           M->kv_fp16 ? sizeof(_Float16) : sizeof(float));
             REQUIRE(a->kv);
         } else {
             WEIGHT("attn_q", H, 512);
@@ -290,16 +292,28 @@ void dory_init(atomic_bool *cancel) {
 }
 static void attention(int i, Layer *a, float *x, float *y, int n) {
     float q[B * H], out[B * H];
-    float *k = a->kv, *v = k + 1024 * M->opt.context;
+    float k[B * 1024], v[B * 1024];
     project(T("attn_q"), x, q, n);
-    project(T("attn_k"), x, k + M->pos * 1024, n);
-    project(T("attn_v"), x, v + M->pos * 1024, n);
+    project(T("attn_k"), x, k, n);
+    project(T("attn_v"), x, v, n);
+    for (int t = 0; t < n; t++)
+        kv_store(a->kv, M->kv_fp16, M->pos + t, 1024, k + t * 1024, v + t * 1024);
+    if (M->kv_fp16) {
+#pragma omp parallel for
+        for (int h = 0; h < 24 * n; h += 3) {
+            const _Float16 *keys = (const _Float16 *)a->kv + h % 24 / 3 * 128;
+            kv_attention(keys, 1024, NULL, M->pos + h / 24 + 1, q + h * 128, out + h * 128, 128, 3);
+        }
+        project(T("attn_output"), out, y, n);
+        return;
+    }
+    const float *cache = a->kv;
 #pragma omp parallel for
     for (int h = 0; h < 24 * n; h++) {
         int len = M->pos + h / 24 + 1, off = h % 24 / 3 * 128;
         float scores[32768], max = -INFINITY, total = 0;
         for (int j = 0; j < len; j++) {
-            scores[j] = dot(q + h * 128, k + off + j * 1024, 128) / sqrtf(128);
+            scores[j] = dot(q + h * 128, cache + off + j * 2048, 128) / sqrtf(128);
             max = fmaxf(max, scores[j]);
         }
         float *o = out + h * 128;
@@ -308,7 +322,7 @@ static void attention(int i, Layer *a, float *x, float *y, int n) {
             float s = expf(scores[j] - max);
             total += s;
             for (int d = 0; d < 128; d++)
-                o[d] += s * v[off + j * 1024 + d];
+                o[d] += s * cache[off + j * 2048 + 1024 + d];
         }
         for (int d = 0; d < 128; d++)
             o[d] /= total;

@@ -47,9 +47,11 @@ static size_t prefix_state(Model *m, int length, float *snapshot, bool restore) 
     size_t size = 0;
     for (int i = 0; i < MAX_LAYERS; i++) {
         Layer *l = m->layers + i;
-        float *parts[] = {l->conv, l->state, i == 0 ? m->ple : NULL,
+        void *parts[] = {l->conv, l->state, i == 0 ? m->ple : NULL,
                           m->arch == LFM && i % 4 == 0 ? l->kv : NULL};
-        size_t counts[] = {8192 * 4, 32 * 128 * 128, 10 * 4 * D, (size_t)length * 1024};
+        // Snapshot offsets are in float-sized units, including packed KV rows.
+        size_t counts[] = {8192 * 4, 32 * 128 * 128, 10 * 4 * D,
+                           (size_t)length * (m->kv_fp16 ? 512 : 1024)};
         for (int j = 0; j < 4; j++) {
             if (!parts[j])
                 continue;
@@ -131,6 +133,8 @@ Model *mini_engine_open(const MiniOptions *opt, atomic_bool *cancel, const char 
     if (!M->opt.context)
         M->opt.context = q ? 16384 : 32000;
     REQUIRE(M->opt.context >= 128 && M->opt.context <= 32768);
+    const char *kv = getenv("CPU_KV_FP16");
+    M->kv_fp16 = !kv || strcmp(kv, "0");
     for (int i = 0; i < (M->arch == DORY ? 0 : q ? 40 : l ? 24 : 28); i++) {
         Layer *a = M->layers + i;
         if (q ? i % 4 != 3 : l && (i == 0 || i % 2)) {
@@ -143,7 +147,7 @@ Model *mini_engine_open(const MiniOptions *opt, atomic_bool *cancel, const char 
         } else {
             a->kv = calloc((size_t)(l && i % 4 == 0 ? 256 : M->opt.context) *
                                (M->arch == CPM ? 512 : 1024),
-                           4);
+                           M->kv_fp16 ? sizeof(_Float16) : sizeof(float));
             REQUIRE(a->kv);
             if (q) {
                 a->pool = calloc(((M->opt.context + 3) / 4) * 128, 4);

@@ -1,3 +1,4 @@
+#include "../kernels/kv.h"
 #include "network.h"
 #include "ops.h"
 #include "../model/tokenizer.h"
@@ -9,26 +10,26 @@ void norm(float *out, const float *x, const float *w, int n) {
 }
 static void shortconv(int i, float *x, float *out) {
     float p[3 * D];
-    MV("shortconv.in_proj", x, p);
+    mat(LAYER(shortconv_in_proj), x, p, 0);
     float *history = M->layers[i].conv;
-    const float *w = W("shortconv.conv");
+    const float *w = VEC(shortconv_conv);
     for (int j = 0; j < D; j++) {
         float *v = history + 7 * j;
         memmove(v, v + 1, 6 * sizeof(float));
         v[6] = p[j] * p[2 * D + j];
         p[j] = dot(v, w + 7 * j, 7) * p[D + j];
     }
-    MV("shortconv.out_proj", p, out);
+    mat(LAYER(shortconv_out_proj), p, out, 0);
 }
 // The two projections are independent across tokens. Advance the seven-tap
 // history in token order between them, including across prompt chunks.
 static void shortconv_prompt(int i, float batch[][4 * D], int count) {
     float x[count * D], projected[count * 3 * D];
     for (int t = 0; t < count; t++)
-        norm(x + t * D, batch[t], W("attn_norm"), D);
-    batch_mat(T("shortconv.in_proj"), x, projected, count);
+        norm(x + t * D, batch[t], VEC(attn_norm), D);
+    batch_mat(LAYER(shortconv_in_proj), x, projected, count);
     float *history = M->layers[i].conv;
-    const float *w = W("shortconv.conv");
+    const float *w = VEC(shortconv_conv);
     for (int t = 0; t < count; t++) {
         float *p = projected + t * 3 * D;
         for (int j = 0; j < D; j++) {
@@ -38,22 +39,22 @@ static void shortconv_prompt(int i, float batch[][4 * D], int count) {
             x[t * D + j] = dot(v, w + 7 * j, 7) * p[D + j];
         }
     }
-    batch_mat(T("shortconv.out_proj"), x, projected, count);
+    batch_mat(LAYER(shortconv_out_proj), x, projected, count);
     for (int t = 0; t < count; t++) {
         float *y = projected + t * D;
-        norm(y, y, W("post_attention_norm"), D);
+        norm(y, y, VEC(post_attention_norm), D);
         for (int j = 0; j < D; j++)
             batch[t][j] += y[j];
     }
 }
 // Commit one key/value pair at a time, including across a sliding-window
 // wrap. The projections on either side can run over the whole prompt.
-static void attend(int i, float *x, float *q, float *g, float *a) {
+static void attend(int i, float *x, float *q, float *g, float *a, float *k, const float *v) {
     bool lfm = M->arch == LFM, qwen = M->arch == QWEN, local = lfm && i % 4 == 0;
     int pos = M->pos, dim = qwen ? 256 : 128, rot = qwen ? 64 : 128,
         heads = M->arch == CPM ? 32 : 16, groups = lfm ? 4 : 2;
     int width = dim * groups, window = local ? 256 : M->opt.context;
-    float *cache = M->layers[i].kv, *k = cache + 2 * width * (pos % window);
+    void *storage = M->layers[i].kv;
     if (qwen) {
         for (int h = 0; h < heads; h++) {
             memmove(q + h * dim, q + 2 * h * dim, dim * 4);
@@ -61,15 +62,15 @@ static void attend(int i, float *x, float *q, float *g, float *a) {
         }
     }
     float base = qwen ? 1e7f : !lfm ? 5e6f : local ? 1e4f : 1e6f;
-    const float *factors = lfm && !local ? (const float *)tensor(-1, "rope_freqs.weight")->p : NULL;
+    const float *factors = lfm && !local ? (const float *)M->weights[0].rope_freqs->p : NULL;
     float c[64], s[64];
     for (int j = 0; j < rot / 2; j++) {
         float phase = pos * powf(base, -2.f * j / rot) / (factors ? factors[j] : 1);
         c[j] = cosf(phase);
         s[j] = sinf(phase);
     }
-    const float *qn = lfm || qwen ? W("attn_q_norm") : NULL;
-    const float *kn = lfm || qwen ? W("attn_k_norm") : NULL;
+    const float *qn = lfm || qwen ? VEC(attn_q_norm) : NULL;
+    const float *kn = lfm || qwen ? VEC(attn_k_norm) : NULL;
     for (int h = 0; h < heads + groups; h++) {
         float *z = h < heads ? q + h * dim : k + (h - heads) * dim;
         if (lfm || qwen)
@@ -84,6 +85,53 @@ static void attend(int i, float *x, float *q, float *g, float *a) {
     int rows[2051], selected = qwen ? qwen_select(i, x, rows) : 0;
     if (selected)
         count = selected;
+    kv_store(storage, M->kv_fp16, pos % window, width, k, v);
+    if (M->kv_fp16) {
+#pragma omp parallel for schedule(static) if (count > 32)
+        for (int h = 0; h < heads; h += 4) {
+            const _Float16 *keys = (const _Float16 *)storage + (h * groups / heads) * dim;
+            float *y = a + h * dim;
+            kv_attention(keys, width, selected ? rows : NULL, count, q + h * dim, y, dim, 4);
+            for (int r = 0; r < 4; r++)
+                for (int d = 0; d < dim; d++)
+                    y[r * dim + d] *= sigmoid(g[lfm ? h + r : (h + r) * dim + d]);
+        }
+        return;
+    }
+    float *cache = storage;
+    // Two adjacent heads share a KV group. Traverse each cache row once
+    // for the pair, retaining the original reduction order within each head.
+    // LFM uses one gate per head. Keep its scalar gate rounding unchanged.
+    if (!lfm && count >= 128) {
+#pragma omp parallel for schedule(static)
+        for (int h = 0; h < heads; h += 2) {
+            float scores[2][count], peak[2] = {-INFINITY, -INFINITY}, total[2] = {0};
+            const float *keys = cache + (h * groups / heads) * dim;
+            for (int j = 0; j < count; ++j) {
+                const float *key = keys + 2 * width * (selected ? rows[j] : j);
+                for (int r = 0; r < 2; ++r) {
+                    scores[r][j] = dot(q + (h + r) * dim, key, dim) / sqrtf(dim);
+                    peak[r] = fmaxf(peak[r], scores[r][j]);
+                }
+            }
+            float *y = a + h * dim;
+            memset(y, 0, 2 * dim * sizeof(float));
+            for (int j = 0; j < count; ++j) {
+                const float *value = keys + width * (2 * (selected ? rows[j] : j) + 1);
+                float u = expf(scores[0][j] - peak[0]), v = expf(scores[1][j] - peak[1]);
+                total[0] += u;
+                total[1] += v;
+                for (int l = 0; l < dim; ++l) {
+                    y[l] += u * value[l];
+                    y[dim + l] += v * value[l];
+                }
+            }
+            for (int r = 0; r < 2; ++r)
+                for (int l = 0; l < dim; ++l)
+                    y[r * dim + l] *= sigmoid(g[(h + r) * dim + l]) / total[r];
+        }
+        return;
+    }
 #pragma omp parallel for if (count > 32)
     for (int h = 0; h < heads; h++) {
         float scores[count], max = -INFINITY, total = 0;
@@ -108,14 +156,13 @@ static void attend(int i, float *x, float *q, float *g, float *a) {
 static void attention(int i, float *x, float *out) {
     float q[8192], g[4096], a[4096];
     int width = M->arch == CPM ? 256 : 512;
-    int pos = M->arch == LFM && i % 4 == 0 ? M->pos % 256 : M->pos;
-    float *k = M->layers[i].kv + 2 * width * pos;
-    Tensor *weights[] = {T("attn_q"), T("attn_k"), T("attn_v"),
-                         M->arch == QWEN ? NULL : T("attn_gate")};
+    float k[1024];
+    Tensor *weights[] = {LAYER(attn_q), LAYER(attn_k), LAYER(attn_v),
+                         M->arch == QWEN ? NULL : LAYER(attn_gate)};
     float *outputs[] = {q, k, k + width, g};
-    attention_projections(weights, outputs, x, M->arch == QWEN ? 3 : 4);
-    attend(i, x, q, g, a);
-    MV("attn_output", a, out);
+    grouped_projections(weights, outputs, x, M->arch == QWEN ? 3 : 4, 1);
+    attend(i, x, q, g, a, k, k + width);
+    mat(LAYER(attn_output), a, out, 0);
 }
 
 static void attention_prompt(int i, float batch[][4 * D], int count) {
@@ -128,30 +175,26 @@ static void attention_prompt(int i, float batch[][4 * D], int count) {
         if (qwen)
             qwen_mix(i, 0, batch[t], x + t * D, inj[t]);
         else
-            norm(x + t * D, batch[t], W("attn_norm"), D);
+            norm(x + t * D, batch[t], VEC(attn_norm), D);
     }
     if (qwen && i % 4 != 3) {
         qwen_delta(i, x, x, count);
     } else {
-        batch_mat(T("attn_q"), x, q, count);
-        batch_mat(T("attn_k"), x, keys, count);
-        batch_mat(T("attn_v"), x, values, count);
-        if (!qwen)
-            batch_mat(T("attn_gate"), x, gates, count);
+        Tensor *weights[] = {LAYER(attn_q), LAYER(attn_k), LAYER(attn_v),
+                             qwen ? NULL : LAYER(attn_gate)};
+        float *outputs[] = {q, keys, values, gates};
+        grouped_projections(weights, outputs, x, qwen ? 3 : 4, count);
         for (int t = 0; t < count; t++) {
             M->pos = base + t;
-            int pos = lfm && i % 4 == 0 ? M->pos % 256 : M->pos;
-            float *k = M->layers[i].kv + 2 * width * pos;
-            memcpy(k, keys + t * width, width * sizeof(float));
-            memcpy(k + width, values + t * width, width * sizeof(float));
-            attend(i, x + t * D, q + t * nq, gates + t * ng, a + t * dim);
+            attend(i, x + t * D, q + t * nq, gates + t * ng, a + t * dim,
+                   keys + t * width, values + t * width);
         }
-        batch_mat(T("attn_output"), a, x, count);
+        batch_mat(LAYER(attn_output), a, x, count);
     }
     for (int t = 0; t < count; t++) {
         float *y = x + t * D;
         if (lfm)
-            norm(y, y, W("post_attention_norm"), D);
+            norm(y, y, VEC(post_attention_norm), D);
         for (int h = 0; h < (qwen ? 4 : 1); h++) {
             float w = qwen ? 2 * sigmoid(inj[t][h] * .25f) : 1;
             for (int j = 0; j < D; j++)
@@ -160,6 +203,8 @@ static void attention_prompt(int i, float batch[][4 * D], int count) {
     }
 }
 static void ffn(Tensor *gate, Tensor *up, Tensor *down, int expert, float *x, float *out, const PairInput *pair) {
+    if (gate->m >= 7680 && dense_ffn(gate, up, down, x, out))
+        return;
     float a[8192], b[8192];
     if (pair)
         prepared_pair(gate, up, x, a, b, expert, pair);
@@ -173,8 +218,8 @@ static void route(int i, float *x, int *selected, float *weights) {
     bool cpm = M->arch == CPM;
     int n = cpm ? 160 : 256, used = cpm ? 16 : 8;
     float score[256], rank[256], sum = 0;
-    const float *bias = cpm ? (const float *)tensor(i, "exp_probs_b.bias")->p : NULL;
-    MV("ffn_gate_inp", x, score);
+    const float *bias = cpm ? (const float *)LAYER(exp_probs_b_bias)->p : NULL;
+    mat(LAYER(ffn_gate_inp), x, score, 0);
     for (int j = 0; j < n; j++) {
         if (cpm)
             score[j] = sigmoid(score[j]);
@@ -199,9 +244,9 @@ static void route(int i, float *x, int *selected, float *weights) {
 }
 
 static void shared_expert(int i, float *x, float *out) {
-    ffn(T("ffn_gate_shexp"), T("ffn_up_shexp"), T("ffn_down_shexp"), 0, x, out, NULL);
+    ffn(LAYER(ffn_gate_shexp), LAYER(ffn_up_shexp), LAYER(ffn_down_shexp), 0, x, out, NULL);
     if (M->arch == QWEN) {
-        float w = sigmoid(dot(x, W("ffn_gate_inp_shexp"), D));
+        float w = sigmoid(dot(x, VEC(ffn_gate_inp_shexp), D));
         for (int j = 0; j < D; j++)
             out[j] *= w;
     }
@@ -211,7 +256,7 @@ static void moe(int i, float *x, float *out) {
     int selected[16], used = M->arch == CPM ? 16 : 8;
     float weights[16], expert[16][D];
     route(i, x, selected, weights);
-    Tensor *gate = T("ffn_gate_exps"), *up = T("ffn_up_exps"), *down = T("ffn_down_exps");
+    Tensor *gate = LAYER(ffn_gate_exps), *up = LAYER(ffn_up_exps), *down = LAYER(ffn_down_exps);
     // Observe decode only. Admit at most one frequently selected expert
     // per layer every 32 steps, never copy the full pool of experts.
     if (M->cache_experts) {
@@ -253,7 +298,7 @@ static void moe_prompt(int i, float batch[][4 * D], int count, float *results) {
         if (qwen)
             qwen_mix(i, 1, batch[t], x[t], inj[t]);
         else
-            norm(x[t], batch[t], W("ffn_norm"), D);
+            norm(x[t], batch[t], VEC(ffn_norm), D);
         int selected[16];
         route(i, x[t], selected, weights[t]);
         for (int j = 0; j < used; j++) {
@@ -261,7 +306,7 @@ static void moe_prompt(int i, float batch[][4 * D], int count, float *results) {
             slots[e][lengths[e]++] = t * used + j;
         }
     }
-    Tensor *gate = T("ffn_gate_exps"), *up = T("ffn_up_exps"), *down = T("ffn_down_exps");
+    Tensor *gate = LAYER(ffn_gate_exps), *up = LAYER(ffn_up_exps), *down = LAYER(ffn_down_exps);
 #pragma omp parallel for schedule(dynamic, 1)
     for (int e = 0; e < n; e++) {
         int len = lengths[e];
@@ -297,20 +342,21 @@ static void moe_prompt(int i, float batch[][4 * D], int count, float *results) {
     }
 }
 static void dense_prompt(int i, float batch[][4 * D], int count) {
-    int hidden = T("ffn_gate")->m;
+    int hidden = LAYER(ffn_gate)->m;
     float input[count * D], gate[count * hidden], up[count * hidden];
     for (int t = 0; t < count; t++)
-        norm(input + t * D, batch[t], W("ffn_norm"), D);
-    batch_mat(T("ffn_gate"), input, gate, count);
-    batch_mat(T("ffn_up"), input, up, count);
+        norm(input + t * D, batch[t], VEC(ffn_norm), D);
+    Tensor *weights[] = {LAYER(ffn_gate), LAYER(ffn_up)};
+    float *outputs[] = {gate, up};
+    grouped_projections(weights, outputs, input, 2, count);
 #pragma omp parallel for schedule(static, 256)
     for (int j = 0; j < count * hidden; j++)
         gate[j] = silu(gate[j]) * up[j];
-    batch_mat(T("ffn_down"), gate, input, count);
+    batch_mat(LAYER(ffn_down), gate, input, count);
     for (int t = 0; t < count; t++) {
         float *y = input + t * D;
         if (M->arch == LFM)
-            norm(y, y, W("post_ffw_norm"), D);
+            norm(y, y, VEC(post_ffw_norm), D);
         for (int j = 0; j < D; j++)
             batch[t][j] += y[j];
     }
@@ -320,7 +366,7 @@ void forward(const int *ids, int count, bool logits, atomic_bool *cancel) {
     float batch[16][4 * D], y[D], z[D], inj[4];
     int base = M->pos;
     bool lfm = M->arch == LFM, qwen = M->arch == QWEN;
-    Tensor *emb = tensor(-1, "token_embd.weight");
+    Tensor *emb = M->weights[0].token_embd;
     for (int t = 0; t < count; t++) {
         float *x = batch[t];
         unpack(emb, ids[t], x);
@@ -354,10 +400,10 @@ void forward(const int *ids, int count, bool logits, atomic_bool *cancel) {
             if (qwen)
                 qwen_mix(i, part, x, y, inj);
             else
-                norm(y, x, part ? W("ffn_norm") : W("attn_norm"), D);
+                norm(y, x, part ? VEC(ffn_norm) : VEC(attn_norm), D);
             if (part) {
                 if (lfm || (!qwen && !i))
-                    ffn(T("ffn_gate"), T("ffn_up"), T("ffn_down"), 0, y, z, NULL);
+                    ffn(LAYER(ffn_gate), LAYER(ffn_up), LAYER(ffn_down), 0, y, z, NULL);
                 else
                     moe(i, y, z);
             } else if (lfm && (i == 0 || i % 2))
@@ -367,7 +413,7 @@ void forward(const int *ids, int count, bool logits, atomic_bool *cancel) {
             else
                 attention(i, y, z);
             if (lfm)
-                norm(z, z, part ? W("post_ffw_norm") : W("post_attention_norm"), D);
+                norm(z, z, part ? VEC(post_ffw_norm) : VEC(post_attention_norm), D);
             for (int h = 0; h < (qwen ? 4 : 1); h++) {
                 float w = qwen ? 2 * sigmoid(inj[h] * .25f) : 1;
                 for (int j = 0; j < D; j++)
@@ -382,8 +428,8 @@ void forward(const int *ids, int count, bool logits, atomic_bool *cancel) {
     if (qwen)
         qwen_mix(-1, 0, x, y, NULL);
     else
-        norm(y, x, (const float *)tensor(-1, "output_norm.weight")->p, D);
-    Tensor *vocab = lfm ? emb : tensor(-1, "output.weight");
+        norm(y, x, (const float *)M->weights[0].output_norm->p, D);
+    Tensor *vocab = lfm ? emb : M->weights[0].output;
     if (M->allowed_count)
         selected_rows(vocab, y, M->logits, M->allowed, M->allowed_count);
     else

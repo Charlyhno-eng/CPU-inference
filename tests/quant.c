@@ -1,6 +1,6 @@
 // Compare each vector dot product against expanded GGUF weights, with exactly
 // representable integer inputs so the activation quantizer introduces no error.
-#include "../native/cpu/kernels/quant.h"
+#include "../native/cpu/kernels/kv.h"
 static int check_projections(void) {
     // All eight signed levels are exactly representable in both formats.
     // The asymmetric pattern exercises every position of the packed codes.
@@ -74,7 +74,7 @@ static int check_attention(void) {
     Tensor k = q;
     k.m = 128;
     Tensor v = {.type = 14, .n = width, .m = 64, .z = 1, .stride = 420, .p = data[0]};
-    float x[width], ref[rows], a[rows], b[128], c[64];
+    float x[5 * width], ref[5 * rows], a[5 * rows], b[5 * 128], c[5 * 64];
     int ids[rows];
     for (int i = 0; i < width; ++i)
         x[i] = (rand() % 255 - 127) * .013f;
@@ -90,12 +90,53 @@ static int check_attention(void) {
     }
     Tensor *weights[] = {&q, &k, &v};
     float *out[] = {a, b, c};
-    attention_projections(weights, out, x, 3);
+    grouped_projections(weights, out, x, 3, 1);
     for (int j = 0; j < 3; j++) {
         selected_rows(weights[j], x, ref, ids, weights[j]->m);
         if (memcmp(ref, out[j], weights[j]->m * sizeof(float))) return 1;
     }
+    for (int i = width; i < 5 * width; i++)
+        x[i] = (rand() % 255 - 127) * .013f;
+    grouped_projections(weights, out, x, 3, 5);
+    for (int j = 0; j < 3; j++) {
+        batch_mat(weights[j], x, ref, 5);
+        if (memcmp(ref, out[j], 5 * weights[j]->m * sizeof(float))) return 1;
+    }
     puts("Fused attention projections passed");
+    return 0;
+}
+
+// Compare grouped attention against independent scalar heads on rounded
+// data, including an overwritten ring slot and non-contiguous Qwen rows.
+static int check_kv(int dim, int group, bool sparse) {
+    enum { width = 512, slots = 9 };
+    _Float16 cache[slots * 2 * width];
+    float q[4 * 256], y[4 * 256], k[width], v[width];
+    int rows[] = {7, 1, 4, 0}, count = sparse ? 4 : slots;
+    for (int j = 0; j < group * dim; j++) q[j] = sinf(j * .17f);
+    for (int t = 0; t <= slots; t++) {
+        for (int j = 0; j < width; j++) {
+            k[j] = cosf(.23f * j + t);
+            v[j] = sinf(.04f * j - t);
+        }
+        kv_store(cache, true, t % slots, width, k, v);
+    }
+    const _Float16 *keys = cache + width - dim;
+    kv_attention(keys, width, sparse ? rows : NULL, count, q, y, dim, group);
+    for (int h = 0; h < group; h++) {
+        double total = 0, ref[256] = {0};
+        for (int j = 0; j < count; j++) {
+            const _Float16 *p = keys + 2 * width * (sparse ? rows[j] : j);
+            double score = 0;
+            for (int d = 0; d < dim; d++) score += q[h * dim + d] * (double)p[d];
+            double w = exp(score / sqrt(dim));
+            total += w;
+            for (int d = 0; d < dim; d++) ref[d] += w * (double)p[width + d];
+        }
+        for (int d = 0; d < dim; d++)
+            if (!(fabs(y[h * dim + d] - ref[d] / total) < 1e-5)) return 1;
+    }
+    printf("FP16 KV %d x %d passed\n", group, dim);
     return 0;
 }
 
@@ -159,5 +200,6 @@ int main(void) {
         }
         printf("type %d passed\n", t);
     }
-    return check_projections() || check_selected() || check_attention();
+    return check_projections() || check_selected() || check_attention() ||
+           check_kv(128, 4, false) || check_kv(256, 4, true) || check_kv(128, 3, false);
 }

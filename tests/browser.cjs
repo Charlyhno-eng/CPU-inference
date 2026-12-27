@@ -8,7 +8,7 @@ const { chromium } = require('playwright-core');
 
 async function run(test) {
     const config = mkdtempSync(join(tmpdir(), 'cpu-browser-'));
-    const server = spawn(join(__dirname, '../cpu-inference'), ['--no-browser', '--port', '0'], {
+    const server = spawn('python3', [join(__dirname, 'browser_server.py')], {
         env: { ...process.env, XDG_CONFIG_HOME: config },
         stdio: ['ignore', 'pipe', 'inherit'],
     });

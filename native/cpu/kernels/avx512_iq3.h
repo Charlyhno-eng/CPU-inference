@@ -54,7 +54,7 @@ static inline uint32_t expand_signs(uint32_t bits) {
 }
 static inline __attribute__((always_inline))
 __m512 iq3_block(const Byte *p, const Input *q, int type, __m512 sum) {
-    __m512i acc = _mm512_setzero_si512();
+    __m512i acc[2] = {0};
     // Eight odd scales, one per 32 weights.
     __m256i levels;
     if (type == 18)
@@ -113,9 +113,9 @@ __m512 iq3_block(const Byte *p, const Input *q, int type, __m512 sum) {
         __m512i prod = _mm512_dpbusd_epi32(_mm512_setzero_si512(), w, x);
         __m512i index = _mm512_mask_set1_epi32(_mm512_set1_epi32(2 * g), 0xff00, 2 * g + 1);
         __m512i scales = _mm512_permutexvar_epi32(index, factors);
-        acc = _mm512_dpwssd_epi32(acc, prod, scales);
+        acc[g & 1] = _mm512_dpwssd_epi32(acc[g & 1], prod, scales);
     }
-    sum = _mm512_fmadd_ps(_mm512_cvtepi32_ps(acc),
+    sum = _mm512_fmadd_ps(_mm512_cvtepi32_ps(_mm512_add_epi32(acc[0], acc[1])),
                           _mm512_set1_ps(q->d * half(p) * (type == 18 ? .25f : 1.f)), sum);
     return sum;
 }

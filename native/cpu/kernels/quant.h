@@ -32,4 +32,5 @@ typedef struct { Input g[1][32], u[1][32]; } PairInput;
 void prepare_pair(Tensor *, Tensor *, const float *, PairInput *);
 void prepared_pair(Tensor *, Tensor *, const float *, float *, float *, int, const PairInput *);
 bool pack_projection(Tensor *, int);
-void attention_projections(Tensor **, float **, const float *, int);
+void grouped_projections(Tensor **, float **, const float *, int, int);
+bool dense_ffn(Tensor *, Tensor *, Tensor *, const float *, float *);

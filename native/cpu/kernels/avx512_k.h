@@ -41,7 +41,8 @@ static inline __attribute__((always_inline)) void wide45(bool five, const Byte *
                                           _mm256_cvtepi32_ps(offsets), bias[b]);
         }
         __m512i scales = _mm512_cvtepu8_epi32(sc);
-        __m512i acc[4] = {0};
+        // Independent integer chains hide VNNI latency in single-token decode.
+        __m512i acc[4] = {0}, odd[4] = {0};
         for (int k = 0; k < 2; k++) {
             __m512i u = _mm512_loadu_si512(p + 16 + 32 * five + 64 * k);
             __m512i mask = _mm512_set1_epi8(15);
@@ -63,11 +64,12 @@ static inline __attribute__((always_inline)) void wide45(bool five, const Byte *
                                               _mm512_set1_epi32(4 * k + r), _mm512_set1_epi32(2));
                     __m512i prod = _mm512_dpbusd_epi32(_mm512_setzero_si512(), v, x);
                     // Four products fit in int16. The upper scale word is zero.
-                    acc[b] =
-                        _mm512_dpwssd_epi32(acc[b], prod, _mm512_permutexvar_epi32(idx, scales));
+                    __m512i *lane = count == 1 && (r & 1) ? odd : acc;
+                    lane[b] = _mm512_dpwssd_epi32(lane[b], prod, _mm512_permutexvar_epi32(idx, scales));
                 }
             }
         }
+        if (count == 1) acc[0] = _mm512_add_epi32(acc[0], odd[0]);
         for (int b = 0; b < count; b++) {
             const Input *q = &inputs[b][j / 256];
             if (five) {
@@ -95,7 +97,8 @@ static inline __attribute__((always_inline)) void wide6(const Byte *p, const Inp
         __m512i sc = _mm512_cvtepi8_epi32(_mm_loadu_si128((const __m128i *)(p + 192)));
         sc = _mm512_and_si512(sc, _mm512_set1_epi32(65535));
         __m512i high = _mm512_loadu_si512(p + 128);
-        __m512i acc[4] = {0};
+        // Independent integer chains hide VNNI latency in single-token decode.
+        __m512i acc[4] = {0}, odd[4] = {0};
         for (int r = 0; r < 4; r++) {
             __m512i low = _mm512_inserti64x4(_mm512_castsi256_si512(LOAD(p + (r % 2) * 32)),
                                              LOAD(p + 64 + (r % 2) * 32), 1);
@@ -112,11 +115,13 @@ static inline __attribute__((always_inline)) void wide6(const Byte *p, const Inp
                 __m512i idx = _mm512_add_epi32(
                     _mm512_set1_epi32(2 * r),
                     _mm512_setr_epi32(0, 0, 0, 0, 1, 1, 1, 1, 8, 8, 8, 8, 9, 9, 9, 9));
-                acc[b] = _mm512_dpwssd_epi32(acc[b], prod, _mm512_permutexvar_epi32(idx, sc));
+                __m512i *lane = count == 1 && (r & 1) ? odd : acc;
+                lane[b] = _mm512_dpwssd_epi32(lane[b], prod, _mm512_permutexvar_epi32(idx, sc));
             }
         }
         for (int b = 0; b < count; b++) {
             const Input *q = &inputs[b][j / 256];
+            if (count == 1) acc[0] = _mm512_add_epi32(acc[0], odd[0]);
             sum[b] = _mm512_fmadd_ps(_mm512_cvtepi32_ps(acc[b]),
                                      _mm512_set1_ps(q->d * half(p + 208)), sum[b]);
         }
